@@ -36,6 +36,8 @@ export default function App() {
   const [diagResult, setDiagResult] = useState(null);
   const [diagError, setDiagError] = useState("");
   const [diagBusy, setDiagBusy] = useState(false);
+  const [diagVerification, setDiagVerification] = useState(null);
+  const [diagVerifyBusy, setDiagVerifyBusy] = useState(false);
 
   const loadWeather = useCallback(async (p) => {
     setBusy(true); setError("");
@@ -77,6 +79,18 @@ export default function App() {
       setDiagResult(data);
     } catch (e) { setDiagError(e.message); }
     finally { setDiagBusy(false); }
+  };
+
+  const verifyDiagnostic = async () => {
+    if (!diagResult) return;
+    setDiagVerifyBusy(true); setDiagVerification(null); setDiagError("");
+    try {
+      const r = await fetch("/api/diagnostics/verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ payload: diagResult.payload, timestamp: diagResult.timestamp, nonce: diagResult.nonce, signature: diagResult.headers["x-weather-test-signature"] }) });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || "Ошибка проверки подписи");
+      setDiagVerification(data);
+    } catch (e) { setDiagError(e.message); }
+    finally { setDiagVerifyBusy(false); }
   };
 
   const current = weather?.current;
@@ -142,21 +156,21 @@ export default function App() {
         </div>
         <div className="hourly-strip"><div className="section-heading"><span>ПОЧАСОВОЙ ПРОГНОЗ</span><span>ЛОКАЛЬНОЕ ВРЕМЯ</span></div><div className="hours">{hourly?.time?.slice(0,12).map((t,i)=><div className="hour" key={t}><small>{new Date(t).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"})}</small><b>{fmt(hourly.temperature_2m[i],"°")}</b><span>☁ {fmt(hourly.precipitation_probability[i],"%")}</span></div>) || <p className="muted">Загрузка почасового прогноза…</p>}</div></div>
       </section>
-    </section> : <Diagnostics payload={diagPayload} setPayload={setDiagPayload} result={diagResult} error={diagError} busy={diagBusy} run={runDiagnostic}/>}
+    </section> : <Diagnostics payload={diagPayload} setPayload={setDiagPayload} result={diagResult} error={diagError} busy={diagBusy} run={runDiagnostic} verify={verifyDiagnostic} verification={diagVerification} verifyBusy={diagVerifyBusy}/>}
     <footer><span>WEATHER ATLAS <b>•</b> GLOBAL WEATHER INTELLIGENCE</span><span>Данные: Open-Meteo · Карта: CARTO / OpenStreetMap · Радар: RainViewer</span></footer>
   </main>;
 }
 
 function Metric({label,value,icon}) { return <div className="metric"><span>{icon}</span><div><small>{label}</small><b>{value}</b></div></div>; }
 
-function Diagnostics({payload,setPayload,result,error,busy,run}) {
+function Diagnostics({payload,setPayload,result,error,busy,run,verify,verification,verifyBusy}) {
   return <section className="diagnostics">
     <div className="eyebrow">DEVELOPER TOOLKIT / LOCAL ONLY</div>
     <h1>Request <em>diagnostics</em></h1>
     <p className="muted diag-intro">Проверка структуры запроса и генерация локальной тестовой HMAC-подписи. Инструмент не обращается к Zoom Earth и не отправляет запросы во внешние сервисы.</p>
     <div className="diag-grid">
       <div className="diag-panel"><div className="section-heading"><span>01 / TEST PAYLOAD</span><span>JSON</span></div><textarea spellCheck="false" value={payload} onChange={e=>setPayload(e.target.value)}/><button className="primary-btn" onClick={run} disabled={busy}>{busy ? "ГЕНЕРАЦИЯ…" : "СОЗДАТЬ ТЕСТОВУЮ ПОДПИСЬ →"}</button>{error && <div className="error">{error}</div>}</div>
-      <div className="diag-panel"><div className="section-heading"><span>02 / REQUEST PREVIEW</span><span>SIMULATION</span></div>{result ? <><div className="diag-kv"><small>METHOD</small><b>{result.method}</b></div><div className="diag-kv"><small>TARGET</small><b>{result.target}</b></div><div className="diag-kv"><small>NETWORK SEND</small><b className="safe">DISABLED · FALSE</b></div><div className="diag-kv vertical"><small>HEADERS</small><code>{JSON.stringify(result.headers,null,2)}</code></div><div className="diag-kv vertical"><small>PAYLOAD</small><code>{JSON.stringify(result.payload,null,2)}</code></div><div className="notice">{result.note}</div></> : <div className="empty-result">Результат диагностики появится здесь после запуска.</div>}</div>
+      <div className="diag-panel"><div className="section-heading"><span>02 / REQUEST PREVIEW</span><span>SIMULATION</span></div>{result ? <><div className="diag-kv"><small>METHOD</small><b>{result.method}</b></div><div className="diag-kv"><small>ALGORITHM</small><b>HMAC-SHA256 · LOCAL TEST</b></div><div className="diag-kv"><small>TARGET</small><b>{result.target}</b></div><div className="diag-kv"><small>NETWORK SEND</small><b className="safe">DISABLED · FALSE</b></div><div className="diag-kv vertical"><small>HEADERS</small><code>{JSON.stringify(result.headers,null,2)}</code></div><div className="diag-kv vertical"><small>PAYLOAD</small><code>{JSON.stringify(result.payload,null,2)}</code></div><button className="primary-btn" onClick={verify} disabled={verifyBusy}>{verifyBusy ? "ПРОВЕРКА…" : "ПРОВЕРИТЬ СФОРМИРОВАННУЮ ПОДПИСЬ ✓"}</button>{verification && <div className={verification.valid ? "notice verify-ok" : "notice verify-fail"}><b>{verification.valid ? "ПОДПИСЬ ПОДТВЕРЖДЕНА" : "ПОДПИСЬ НЕ ПРОШЛА ПРОВЕРКУ"}</b><br/>{verification.note}<br/>Алгоритм: {verification.algorithm} · Сеть: не использовалась</div>}<div className="notice">{result.note}</div></> : <div className="empty-result">Результат диагностики появится здесь после запуска.</div>}</div>
     </div>
     <div className="notice wide-notice"><b>Важно о Request-Signature.</b> Эта лаборатория создаёт собственную подпись Weather Atlas для тестирования структуры запроса. Она не восстанавливает и не имитирует закрытый алгоритм Zoom Earth. Если вы вставляете заголовок, полученный в DevTools в разрешённом сценарии, не публикуйте его: такие значения могут быть чувствительными.</div>
   </section>;

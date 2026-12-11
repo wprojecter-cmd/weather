@@ -7,6 +7,7 @@ Interactive weather map with live conditions, forecast, radar layer and a safe r
 - Node.js + Express API
 - Open-Meteo for current conditions, hourly/daily forecasts and geocoding
 - RainViewer radar tiles
+- Server-side weather generator with normalized coordinates, hourly/daily/summary modes, timezone-aware caching, in-flight request deduplication, response validation and retry handling
 
 ## Local development
 ```bash
@@ -36,7 +37,15 @@ Weather Atlas backend at `POST /api/diagnostics/signature`. The backend:
 - returns a simulated request description targeting
   `https://diagnostic.invalid/request`.
 
-The response always contains `send: false` and `networkAttempted: false`.
+The response always contains `send: false` and `networkAttempted: false`. The diagnostics UI also has a verification button that posts the generated test payload, timestamp, nonce and signature to `POST /api/diagnostics/verify`; the server recomputes HMAC-SHA256 and uses a constant-time comparison. This verifies only Weather Atlas test signatures, not Zoom Earth signatures.
+
+## Weather generator
+
+- `GET /api/weather?lat=55.7539&lon=37.6208` — complete current + hourly + daily forecast.
+- Add `mode=hourly` or `mode=daily` for focused responses; `days` and `hours` are bounded by the server.
+- Coordinates are validated and rounded to three decimals. Cache keys include mode, normalized coordinates and forecast range. Concurrent identical requests share one upstream request.
+- Successful responses are cached with a short TTL (55 seconds; daily/summary data may use a 10-minute window near local midnight). Failed refreshes may return a previously cached response.
+- Run `npm test` for request-builder, caching and local-signature tests.
 There is no code path that forwards this diagnostic request to that URL or to
 Zoom Earth's API. The generated `x-weather-test-signature` is an application-
 specific test value; it is not compatible with, derived from, or a recreation

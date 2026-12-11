@@ -1,12 +1,19 @@
 import express from "express";
-import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { generateWeather } from "./weather-generator.js";
+import { createDiagnosticSignature, verifyDiagnosticSignature } from "./signature.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 4175);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 app.use(express.json({ limit: "32kb" }));
+
+const signatureSecret = () => {
+  if (process.env.DIAGNOSTIC_HMAC_SECRET) return process.env.DIAGNOSTIC_HMAC_SECRET;
+  if (process.env.NODE_ENV === "production") throw new Error("DIAGNOSTIC_HMAC_SECRET must be configured in production");
+  return "weather-atlas-local-diagnostics-only";
+};
 
 const numberParam = (value, min, max, name) => {
   const n = Number(value);
@@ -20,10 +27,10 @@ const numberParam = (value, min, max, name) => {
 
 async function fetchJson(url) {
   const response = await fetch(url, {
-    headers: { "User-Agent": "WeatherAtlas/1.0 (weather dashboard)" },
+    headers: { "User-Agent": "WeatherAtlas/1.1 (weather dashboard)" },
     signal: AbortSignal.timeout(12000)
   });
-  if (!response.ok) throw new Error(`Upstream weather provider returned HTTP ${response.status}`);
+  if (!response.ok) throw new Error(`Upstream provider returned HTTP ${response.status}`);
   return response.json();
 }
 
@@ -31,20 +38,14 @@ app.get("/api/health", (_req, res) => res.json({ ok: true, service: "weather-atl
 
 app.get("/api/weather", async (req, res, next) => {
   try {
-    const latitude = numberParam(req.query.lat, -90, 90, "latitude");
-    const longitude = numberParam(req.query.lon, -180, 180, "longitude");
-    const url = new URL("https://api.open-meteo.com/v1/forecast");
-    url.search = new URLSearchParams({
-      latitude: String(latitude),
-      longitude: String(longitude),
-      current: "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,showers,snowfall,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m",
-      hourly: "temperature_2m,precipitation_probability,precipitation,relative_humidity_2m,cloud_cover,pressure_msl,wind_speed_10m",
-      daily: "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_sum,precipitation_probability_max,wind_speed_10m_max",
-      timezone: "auto",
-      forecast_days: "7"
-    }).toString();
-    const data = await fetchJson(url);
-    res.set("Cache-Control", "public, max-age=300, stale-while-revalidate=300");
+    const data = await generateWeather({
+      latitude: numberParam(req.query.lat, -90, 90, "latitude"),
+      longitude: numberParam(req.query.lon, -180, 180, "longitude"),
+      mode: String(req.query.mode || "summary"),
+      forecastDays: req.query.days || 7,
+      hourlyHours: req.query.hours || 48
+    });
+    res.set("Cache-Control", "no-store");
     res.json(data);
   } catch (error) { next(error); }
 });
@@ -60,7 +61,7 @@ app.get("/api/geocode", async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-// Local-only diagnostic signing. The .invalid target is reserved and send is hard-disabled.
+// Local-only diagnostic HMAC. It never forwards a request to the target URL.
 app.post("/api/diagnostics/signature", (req, res, next) => {
   try {
     const payload = req.body?.payload;
@@ -75,49 +76,48 @@ app.post("/api/diagnostics/signature", (req, res, next) => {
     if (longitude !== undefined && (!Number.isFinite(Number(longitude)) || Number(longitude) < -180 || Number(longitude) > 180)) {
       return res.status(400).json({ error: "longitude must be between -180 and 180" });
     }
-
-    // Stable key ordering makes the diagnostic payload reproducible for inspection.
-    const sortObject = (value) => {
-      if (Array.isArray(value)) return value.map(sortObject);
-      if (value && typeof value === "object") {
-        return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortObject(value[key])]));
-      }
-      return value;
-    };
-    const canonical = JSON.stringify(sortObject(payload));
-    if (Buffer.byteLength(canonical, "utf8") > 12000) {
+    const signed = createDiagnosticSignature(payload, signatureSecret());
+    if (signed.payloadBytes > 12000) {
       return res.status(413).json({ error: "Payload is too large (12 KB maximum)." });
     }
-
     const createdAt = new Date().toISOString();
-    const timestamp = Date.now();
-    const nonce = crypto.randomBytes(12).toString("hex");
-    const secret = process.env.DIAGNOSTIC_HMAC_SECRET || "weather-atlas-local-diagnostics-only";
-    const signature = crypto.createHmac("sha256", secret)
-      .update(`${timestamp}.${nonce}.${canonical}`, "utf8")
-      .digest("hex");
-    const digest = crypto.createHash("sha256").update(canonical, "utf8").digest("hex");
-
     res.set("Cache-Control", "no-store");
     res.json({
       mode: "SIMULATION_ONLY",
       target: "https://diagnostic.invalid/request",
       method: "POST",
       createdAt,
-      timestamp,
-      nonce,
-      canonicalPayload: canonical,
-      payloadBytes: Buffer.byteLength(canonical, "utf8"),
-      payloadSha256: digest,
+      timestamp: signed.timestamp,
+      nonce: signed.nonce,
+      canonicalPayload: signed.canonicalPayload,
+      payloadBytes: signed.payloadBytes,
+      payloadSha256: signed.payloadSha256,
       headers: {
         "content-type": "application/json",
-        "x-weather-test-timestamp": String(timestamp),
-        "x-weather-test-signature": `v1.${nonce}.${signature}`
+        "x-weather-test-timestamp": String(signed.timestamp),
+        "x-weather-test-signature": signed.signature
       },
-      payload: JSON.parse(canonical),
+      payload: JSON.parse(signed.canonicalPayload),
       send: false,
       networkAttempted: false,
-      note: "Weather Atlas diagnostic HMAC only. This is not the Zoom Earth algorithm. The .invalid target is reserved and no network request was sent."
+      note: "Weather Atlas local diagnostic HMAC only. It is not the Zoom Earth signing algorithm; no external request was sent."
+    });
+  } catch (error) { next(error); }
+});
+
+app.post("/api/diagnostics/verify", (req, res, next) => {
+  try {
+    const { payload, timestamp, nonce, signature } = req.body || {};
+    const valid = verifyDiagnosticSignature({ payload, timestamp, nonce, signature, secret: signatureSecret() });
+    res.set("Cache-Control", "no-store");
+    res.json({
+      valid,
+      algorithm: "HMAC-SHA256",
+      canonicalPayloadMatches: valid,
+      networkAttempted: false,
+      note: valid
+        ? "Локальная тестовая подпись верна: HMAC совпадает."
+        : "Подпись не совпадает с переданным payload/timestamp/nonce."
     });
   } catch (error) { next(error); }
 });

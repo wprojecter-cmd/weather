@@ -60,26 +60,64 @@ app.get("/api/geocode", async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-// This endpoint generates a local diagnostic HMAC only. It never makes an outbound request.
+// Local-only diagnostic signing. The .invalid target is reserved and send is hard-disabled.
 app.post("/api/diagnostics/signature", (req, res, next) => {
   try {
     const payload = req.body?.payload;
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
       return res.status(400).json({ error: "payload must be a JSON object" });
     }
-    const canonical = JSON.stringify(payload);
-    if (canonical.length > 12000) return res.status(413).json({ error: "Payload is too large." });
-    const secret = process.env.DIAGNOSTIC_HMAC_SECRET || "weather-atlas-local-diagnostics-only";
+    const latitude = payload.latitude ?? payload.lat;
+    const longitude = payload.longitude ?? payload.lon;
+    if (latitude !== undefined && (!Number.isFinite(Number(latitude)) || Number(latitude) < -90 || Number(latitude) > 90)) {
+      return res.status(400).json({ error: "latitude must be between -90 and 90" });
+    }
+    if (longitude !== undefined && (!Number.isFinite(Number(longitude)) || Number(longitude) < -180 || Number(longitude) > 180)) {
+      return res.status(400).json({ error: "longitude must be between -180 and 180" });
+    }
+
+    // Stable key ordering makes the diagnostic payload reproducible for inspection.
+    const sortObject = (value) => {
+      if (Array.isArray(value)) return value.map(sortObject);
+      if (value && typeof value === "object") {
+        return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortObject(value[key])]));
+      }
+      return value;
+    };
+    const canonical = JSON.stringify(sortObject(payload));
+    if (Buffer.byteLength(canonical, "utf8") > 12000) {
+      return res.status(413).json({ error: "Payload is too large (12 KB maximum)." });
+    }
+
+    const createdAt = new Date().toISOString();
+    const timestamp = Date.now();
     const nonce = crypto.randomBytes(12).toString("hex");
-    const signature = crypto.createHmac("sha256", secret).update(nonce + "." + canonical).digest("hex");
+    const secret = process.env.DIAGNOSTIC_HMAC_SECRET || "weather-atlas-local-diagnostics-only";
+    const signature = crypto.createHmac("sha256", secret)
+      .update(`${timestamp}.${nonce}.${canonical}`, "utf8")
+      .digest("hex");
+    const digest = crypto.createHash("sha256").update(canonical, "utf8").digest("hex");
+
+    res.set("Cache-Control", "no-store");
     res.json({
       mode: "SIMULATION_ONLY",
       target: "https://diagnostic.invalid/request",
       method: "POST",
-      headers: { "content-type": "application/json", "x-weather-test-signature": `v1.${nonce}.${signature}` },
-      payload,
+      createdAt,
+      timestamp,
+      nonce,
+      canonicalPayload: canonical,
+      payloadBytes: Buffer.byteLength(canonical, "utf8"),
+      payloadSha256: digest,
+      headers: {
+        "content-type": "application/json",
+        "x-weather-test-timestamp": String(timestamp),
+        "x-weather-test-signature": `v1.${nonce}.${signature}`
+      },
+      payload: JSON.parse(canonical),
       send: false,
-      note: "This is a Weather Atlas test signature, not a Zoom Earth signature. No network request was sent."
+      networkAttempted: false,
+      note: "Weather Atlas diagnostic HMAC only. This is not the Zoom Earth algorithm. The .invalid target is reserved and no network request was sent."
     });
   } catch (error) { next(error); }
 });

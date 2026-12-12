@@ -10,7 +10,17 @@ const pin = new L.Icon({
 });
 const initial = { lat: 55.7539, lon: 37.6208 };
 const weatherText = {};
-const WEATHER_LAYERS = ["precipitation","wind-speed","wind-gusts","temperature","temperature-feel","temperature-wet-bulb","humidity","dew-point","pressure"];
+const WEATHER_LAYERS = [
+  { id: "precipitation", label: "Осадки" },
+  { id: "wind-speed", label: "Скорость ветра" },
+  { id: "wind-gusts", label: "Порывы ветра" },
+  { id: "temperature", label: "Температура" },
+  { id: "temperature-feel", label: "Ощущаемая температура" },
+  { id: "temperature-wet-bulb", label: "Температура влажного термометра" },
+  { id: "humidity", label: "Влажность" },
+  { id: "dew-point", label: "Точка росы" },
+  { id: "pressure", label: "Атмосферное давление" }
+];
 const HOURLY_FIELDS = ["cloud","rain","snow","windSpeed","windDirection","windGusts","temperature","temperatureFeel","temperatureWetBulb","humidity","dewPoint","pressure"];
 const fmt = (v, unit = "") => Number.isFinite(v) ? `${Math.round(v)}${unit}` : "—";
 
@@ -31,6 +41,7 @@ export default function App() {
   const [tileError, setTileError] = useState("");
   const [requestEvents, setRequestEvents] = useState([]);
   const [tileOpacity, setTileOpacity] = useState(0.72);
+  const [tileStats, setTileStats] = useState({ loaded: 0, errors: 0, lastError: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("Moscow");
@@ -77,7 +88,9 @@ export default function App() {
     let cancelled = false;
     setTileInfo(null);
     setTileError("");
-    fetch(`/api/weather/tiles?layer=${encodeURIComponent(weatherLayer)}&model=icon`)
+    setTileStats({ loaded: 0, errors: 0, lastError: "" });
+    const modelVersion = weather?.hourly?.modelVersion || "1";
+    fetch(`/api/weather/tiles?layer=${encodeURIComponent(weatherLayer)}&model=icon&version=${encodeURIComponent(modelVersion)}`)
       .then(async response => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || `Tile metadata HTTP ${response.status}`);
@@ -86,7 +99,7 @@ export default function App() {
       .then(data => { if (!cancelled) setTileInfo(data); })
       .catch(error => { if (!cancelled) setTileError(error.message); });
     return () => { cancelled = true; };
-  }, [weatherLayer]);
+  }, [weatherLayer, weather?.hourly?.modelVersion]);
 
   useEffect(() => {
     let cancelled = false;
@@ -145,6 +158,10 @@ export default function App() {
   const current = hourly?.hours?.[0] || hourly?.data?.[0] || hourly?.[0] || hourly?.current || hourly;
   const daily = weather?.daily;
   const hourlyValue = (key) => { const value = current?.[key] ?? current?.[key.replace(/[A-Z]/g, m => "_" + m.toLowerCase())]; return Array.isArray(value) ? value[0] : value; };
+  const tileEventHandlers = useMemo(() => ({
+    tileload: () => setTileStats(current => ({ ...current, loaded: current.loaded + 1 })),
+    tileerror: event => setTileStats(current => ({ ...current, errors: current.errors + 1, lastError: event?.tile?.src || "Не удалось загрузить тайл с tiles.zoom.earth" }))
+  }), []);
   const selectedLayer = useMemo(() => {
     if (layer === "radar") return "https://tilecache.rainviewer.com/v2/radar/nowcast/0/256/{z}/{x}/{y}/2/1_1.png";
     if (layer === "weather" && tileInfo?.urlTemplate) return tileInfo.urlTemplate;
@@ -187,7 +204,7 @@ export default function App() {
       <section className="map-area">
         <div className="map-toolbar">
           <div><span className="eyebrow">INTERACTIVE MAP</span><b>Исследуйте атмосферу</b></div>
-          <div className="layer-switch"><button className={layer==="none"?"selected":""} onClick={()=>setLayer("none")}>Карта</button><button className={layer==="radar"?"selected":""} onClick={()=>setLayer("radar")}>Радар RainViewer</button><button className={layer==="weather"?"selected":""} onClick={()=>setLayer("weather")}>Прогноз Zoom Earth</button></div><select value={weatherLayer} onChange={e=>{setWeatherLayer(e.target.value);setLayer("weather");}}>{WEATHER_LAYERS.map(x=><option key={x} value={x}>{x}</option>)}</select>
+          <div className="layer-switch"><button className={layer==="none"?"selected":""} onClick={()=>setLayer("none")}>Карта</button><button className={layer==="radar"?"selected":""} onClick={()=>setLayer("radar")}>Радар RainViewer</button><button className={layer==="weather"?"selected":""} onClick={()=>setLayer("weather")}>Прогноз Zoom Earth</button></div><select value={weatherLayer} onChange={e=>{setWeatherLayer(e.target.value);setLayer("weather");}}>{WEATHER_LAYERS.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select>
         </div>
         <div className="map-frame">
           <MapContainer center={[point.lat,point.lon]} zoom={5} zoomControl={true} worldCopyJump>
@@ -196,12 +213,12 @@ export default function App() {
               <LayersControl.BaseLayer name="Уличная карта"><TileLayer attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/></LayersControl.BaseLayer>
               <LayersControl.BaseLayer name="Спутник"><TileLayer attribution="Tiles &copy; Esri" url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"/></LayersControl.BaseLayer>
             </LayersControl>
-            {selectedLayer && <TileLayer key={selectedLayer} url={selectedLayer} opacity={layer === "weather" ? tileOpacity : opacity} attribution={layer === "weather" ? "Zoom Earth forecast" : "RainViewer"} />}
+            {selectedLayer && <TileLayer key={selectedLayer} url={selectedLayer} opacity={layer === "weather" ? tileOpacity : opacity} attribution={layer === "weather" ? "Zoom Earth forecast" : "RainViewer"} eventHandlers={layer === "weather" ? tileEventHandlers : undefined} />}
             <MapClick onPick={setPoint}/><FlyTo point={point}/>
             <Marker position={[point.lat,point.lon]} icon={pin}><Popup>{current ? fmt(current.temperature_2m,"°C") : "Загрузка погоды"}<br/>{weatherText[current?.weather_code] || "Выбранная точка"}</Popup></Marker>
           </MapContainer>
           <div className="map-hint">Нажмите на любую точку карты · координаты и погода обновятся</div>
-          {layer==="weather" && <div className="tile-status">{tileInfo ? `ZOOM EARTH · ${tileInfo.model.toUpperCase()} · ${tileInfo.layer} · ${new Date(tileInfo.validTime).toLocaleString("ru-RU")}` : tileError || "Получение метаданных погодных тайлов…"}</div>}
+          {layer==="weather" && <div className="tile-status">{tileInfo ? `ZOOM EARTH · ${tileInfo.model.toUpperCase()} · ${WEATHER_LAYERS.find(x=>x.id===tileInfo.layer)?.label || tileInfo.layer} · ${new Date(tileInfo.validTime).toLocaleString("ru-RU")} · тайлы: ${tileStats.loaded} · ошибки: ${tileStats.errors}${tileStats.lastError ? " · " + tileStats.lastError : ""}` : tileError || "Получение метаданных погодных тайлов…"}</div>}
           {layer==="weather" && <div className="opacity-control"><label>ПРОЗРАЧНОСТЬ ПРОГНОЗА <b>{Math.round(tileOpacity*100)}%</b></label><input type="range" min="0.1" max="1" step="0.05" value={tileOpacity} onChange={e=>setTileOpacity(Number(e.target.value))}/></div>}
           {layer==="radar" && <div className="opacity-control"><label>ПРОЗРАЧНОСТЬ РАДАРА <b>{Math.round(opacity*100)}%</b></label><input type="range" min="0.1" max="1" step="0.05" value={opacity} onChange={e=>setOpacity(Number(e.target.value))}/></div>}
           <div className="map-attribution">ZOOM EARTH DATA · WEATHER TILES</div>

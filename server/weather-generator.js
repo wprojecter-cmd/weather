@@ -15,7 +15,8 @@ const HOURLY_FIELDS = Object.freeze([
   "dewPoint", "pressure"
 ]);
 const DAILY_LAYER_PARAMETERS = Object.freeze({
-  default: ["condition", "temperature"],\n  precipitation: ["condition", "precipitation"],
+  default: ["condition", "temperature"],
+  precipitation: ["condition", "precipitation"],
   "wind-speed": ["windDirection", "windSpeed"],
   "wind-gusts": ["windDirection", "windGusts"],
   "temperature-feel": ["condition", "temperatureFeel"],
@@ -25,7 +26,9 @@ const DAILY_LAYER_PARAMETERS = Object.freeze({
   pressure: ["condition", "pressure"]
 });
 
-const JtProParameter = "total";\n\nconst httpError = (message, status = 502) => Object.assign(new Error(message), { status });
+const JtProParameter = "total";
+
+const httpError = (message, status = 502) => Object.assign(new Error(message), { status });
 
 export function normalizeCoordinates(latitude, longitude) {
   const lat = Number(latitude), lon = Number(longitude);

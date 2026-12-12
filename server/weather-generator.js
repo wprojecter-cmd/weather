@@ -236,9 +236,9 @@ function summarizeHourlyShape(hourly) {
 }
 
 function hasHourlyForecastValues(hourly) {
-  if (!hourly || typeof hourly !== "object") return false;
-  return HOURLY_FIELDS.some(field => Array.isArray(hourly[field]) &&
-    hourly[field].some(value => typeof value === "number" && Number.isFinite(value)));
+  if (!hourly || typeof hourly !== "object" || !Array.isArray(hourly.hours)) return false;
+  return hourly.hours.some(row => row && typeof row === "object" &&
+    HOURLY_FIELDS.some(field => typeof row[field] === "number" && Number.isFinite(row[field])));
 }
 export function createWeatherGenerator() {
   const cache = new LruMap(CACHE_LIMIT);

@@ -2,6 +2,8 @@ import express from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateWeather, buildWeatherRequest } from "./weather-generator.js";
+import { resolveWeatherTileMetadata, weatherTileLayers } from "./weather-tiles.js";
+import { recordWeatherEvent, getWeatherEvents } from "./weather-logs.js";
 import { createDiagnosticSignature, verifyDiagnosticSignature } from "./signature.js";
 
 const app = express();
@@ -35,6 +37,26 @@ async function fetchJson(url) {
 }
 
 app.get("/api/health", (_req, res) => res.json({ ok: true, service: "weather-atlas-api" }));
+
+app.get("/api/weather/logs", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json({ events: getWeatherEvents(req.query.limit) });
+});
+
+app.get("/api/weather/tiles", async (req, res) => {
+  try {
+    const layer = String(req.query.layer || "temperature");
+    const model = String(req.query.model || "icon");
+    const modelVersion = String(req.query.version || process.env.WEATHER_MODEL_VERSION || "1");
+    const tile = await resolveWeatherTileMetadata({ layer, model, modelVersion });
+    recordWeatherEvent({ phase: "tile-metadata", layer, model, modelVersion, validTime: tile.validTime, forecastHour: tile.forecastHour });
+    res.set("Cache-Control", "public, max-age=60");
+    res.json({ ...tile, availableLayers: weatherTileLayers });
+  } catch (error) {
+    recordWeatherEvent({ phase: "tile-metadata-error", layer: req.query.layer || "temperature", model: req.query.model || "icon", error: error.message, status: error.status || 502 });
+    res.status(error.status || 502).json({ error: error.message });
+  }
+});
 
 app.post("/api/weather/preview", (req, res, next) => {
   try {
@@ -169,6 +191,7 @@ if (process.env.NODE_ENV === "production") {
 }
 
 app.use((error, _req, res, _next) => {
+  recordWeatherEvent({ phase: "express-error", error: error.message, status: error.status || 502 });
   console.error("[api]", error.message);
   res.status(error.status || 502).json({ error: error.message || "Unexpected server error" });
 });

@@ -78,7 +78,7 @@ app.get("/api/satellite/geocolor/:source/:date/:time/:z/:y/:x.jpg", async (req, 
   try {
     const { source, date, time } = req.params;
     if (!GEOCOLOR_SOURCES.has(source)) return res.status(400).json({ error: "Unsupported GeoColor source" });
-    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date) || !/^\\d{4}$/.test(time)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{4}$/.test(time)) {
       return res.status(400).json({ error: "Invalid GeoColor timestamp" });
     }
     const z = numberParam(req.params.z, 0, 8, "zoom");

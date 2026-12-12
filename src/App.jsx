@@ -48,14 +48,13 @@ function GeoColorLayer({ opacity = 1, onStatus }) {
       if (lon < -25.3125) return has("goes-east") ? "goes-east" : "goes-west";
       if (lon < 36.5625) return has("mtg-zero") ? "mtg-zero" : "msg-zero";
       if (lon < 87.1875) return has("msg-iodc") ? "msg-iodc" : "msg-zero";
-      if (lon < 150 && has("geo-kompsat")) return "geo-kompsat";
-      return has("himawari") ? "himawari" : "geo-kompsat";
+      return has("himawari") ? "himawari" : "msg-iodc";
     };
     const closestTime = (list, now) => {
       if (!Array.isArray(list) || !list.length) return null;
       let best = list[0], distance = Infinity;
       for (const value of list) { const delta = Math.abs(value * 1000 - now); if (delta < distance) { distance = delta; best = value; } }
-      return new Date(best * 1000);
+      return distance <= 14400000 ? new Date(best * 1000) : null;
     };
     const datePath = date => { const iso = date.toISOString(); return iso.slice(0, 10) + "/" + iso.slice(11, 13) + iso.slice(14, 16); };
     const report = (source, date) => { if (!disposed && onStatus) onStatus({ source, date, metadataReady: true }); };

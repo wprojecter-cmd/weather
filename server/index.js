@@ -43,6 +43,23 @@ app.get("/api/weather/logs", (req, res) => {
   res.json({ events: getWeatherEvents(req.query.limit) });
 });
 
+let geocolorTimesCache = { data: null, expiresAt: 0 };
+app.get("/api/satellite/geocolor/times", async (_req, res) => {
+  try {
+    if (!geocolorTimesCache.data || Date.now() >= geocolorTimesCache.expiresAt) {
+      const data = await fetchJson("https://tiles.zoom.earth/data/times/geocolor.json");
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        throw new Error("Zoom Earth returned invalid GeoColor metadata");
+      }
+      geocolorTimesCache = { data, expiresAt: Date.now() + 60000 };
+    }
+    res.set("Cache-Control", "public, max-age=60");
+    res.json(geocolorTimesCache.data);
+  } catch (error) {
+    res.status(502).json({ error: "Не удалось получить временные метки Zoom Earth GeoColor: " + error.message });
+  }
+});
+
 app.get("/api/weather/tiles", async (req, res) => {
   try {
     const layer = String(req.query.layer || "temperature");

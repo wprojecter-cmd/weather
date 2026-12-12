@@ -100,7 +100,7 @@ app.post("/api/diagnostics/signature", (req, res, next) => {
       payload: JSON.parse(signed.canonicalPayload),
       send: false,
       networkAttempted: false,
-      note: "Weather Atlas local diagnostic HMAC only. It is not the Zoom Earth signing algorithm; no external request was sent."
+      note: "Weather Atlas local HMAC self-test. No external request was sent."
     });
   } catch (error) { next(error); }
 });

@@ -73,6 +73,50 @@ app.get("/api/satellite/geocolor/times", async (_req, res) => {
   }
 });
 
+const GEOCOLOR_SOURCES = new Set(["goes-west", "goes-east", "mtg-zero", "msg-iodc", "himawari"]);
+app.get("/api/satellite/geocolor/:source/:date/:time/:z/:y/:x.jpg", async (req, res) => {
+  try {
+    const { source, date, time } = req.params;
+    if (!GEOCOLOR_SOURCES.has(source)) return res.status(400).json({ error: "Unsupported GeoColor source" });
+    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date) || !/^\\d{4}$/.test(time)) {
+      return res.status(400).json({ error: "Invalid GeoColor timestamp" });
+    }
+    const z = numberParam(req.params.z, 0, 8, "zoom");
+    const max = 2 ** z - 1;
+    const x = numberParam(req.params.x, 0, max, "tile x");
+    const y = numberParam(req.params.y, 0, max, "tile y");
+    const upstreamUrl = `https://tiles.zoom.earth/geocolor/${source}/${date}/${time}/${z}/${y}/${x}.jpg`;
+    const upstream = await fetch(upstreamUrl, {
+      headers: {
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        "Origin": "https://zoom.earth",
+        "Referer": "https://zoom.earth/",
+        "User-Agent": "Mozilla/5.0 (compatible; WeatherAtlas/1.1)"
+      },
+      signal: AbortSignal.timeout(15000),
+      redirect: "follow"
+    });
+    if (!upstream.ok) {
+      const detail = (await upstream.text()).slice(0, 200);
+      return res.status(upstream.status).json({ error: `Zoom Earth GeoColor HTTP ${upstream.status}`, detail });
+    }
+    const contentType = upstream.headers.get("content-type") || "";
+    if (!contentType.toLowerCase().includes("image/jpeg")) {
+      return res.status(502).json({ error: "Zoom Earth returned a non-JPEG GeoColor tile", contentType });
+    }
+    const bytes = Buffer.from(await upstream.arrayBuffer());
+    res.set({
+      "Content-Type": "image/jpeg",
+      "Content-Length": String(bytes.length),
+      "Cache-Control": "public, max-age=3600",
+      "X-Content-Type-Options": "nosniff"
+    });
+    res.send(bytes);
+  } catch (error) {
+    res.status(502).json({ error: "GeoColor proxy failed: " + error.message });
+  }
+});
+
 app.get("/api/weather/tiles", async (req, res) => {
   try {
     const layer = String(req.query.layer || "temperature");

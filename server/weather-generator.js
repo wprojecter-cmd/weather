@@ -196,9 +196,17 @@ async function requestWeather(request, { fetchImpl = globalThis.fetch, timeoutMs
       const error = httpError("Weather API response is missing required fields", 502);
       error.providerBody = JSON.stringify(data).slice(0, 4000);
       error.providerStatus = response.status;
+      log({ phase: "response-invalid-shape", upstreamStatus: response.status, responseKeys: Object.keys(data || {}), metadataKeys: Object.keys(data?.metadata || {}), hourlyShape: summarizeHourlyShape(data?.hourly), durationMs: Date.now() - startedAt });
       throw error;
     }
-    log({ phase: "response-success", upstreamStatus: response.status, responseKeys: Object.keys(data || {}), metadataKeys: Object.keys(data?.metadata || {}), hourlyKeys: Object.keys(data?.hourly || {}), dailyKeys: Object.keys(data?.daily || {}), durationMs: Date.now() - startedAt });
+    if (!request.isDaily && !hasHourlyForecastValues(data?.hourly)) {
+      const error = httpError("Zoom Earth returned HTTP 200, but hourly forecast values are missing (only request metadata was returned).", 502);
+      error.providerBody = JSON.stringify(data).slice(0, 4000);
+      error.providerStatus = response.status;
+      log({ phase: "response-no-forecast-values", upstreamStatus: response.status, responseKeys: Object.keys(data || {}), hourlyShape: summarizeHourlyShape(data?.hourly), durationMs: Date.now() - startedAt });
+      throw error;
+    }
+    log({ phase: "response-success", upstreamStatus: response.status, responseKeys: Object.keys(data || {}), metadataKeys: Object.keys(data?.metadata || {}), hourlyShape: summarizeHourlyShape(data?.hourly), dailyKeys: Object.keys(data?.daily || {}), durationMs: Date.now() - startedAt });
     return { data, upstreamStatus: response.status, upstreamStatusText: response.statusText || "OK" };
   } catch (error) {
     if (controller.signal.aborted) {
@@ -213,6 +221,25 @@ async function requestWeather(request, { fetchImpl = globalThis.fetch, timeoutMs
   }
 }
 
+function summarizeHourlyShape(hourly) {
+  if (!hourly || typeof hourly !== "object") return { type: typeof hourly, keys: [], valueTypes: {}, numericArrayFields: {} };
+  const valueTypes = {};
+  const numericArrayFields = {};
+  for (const [key, value] of Object.entries(hourly)) {
+    valueTypes[key] = Array.isArray(value) ? "array" : value === null ? "null" : typeof value;
+    if (Array.isArray(value)) {
+      const numericCount = value.filter(item => typeof item === "number" && Number.isFinite(item)).length;
+      numericArrayFields[key] = { length: value.length, numericCount };
+    }
+  }
+  return { type: "object", keys: Object.keys(hourly), valueTypes, numericArrayFields };
+}
+
+function hasHourlyForecastValues(hourly) {
+  if (!hourly || typeof hourly !== "object") return false;
+  return HOURLY_FIELDS.some(field => Array.isArray(hourly[field]) &&
+    hourly[field].some(value => typeof value === "number" && Number.isFinite(value)));
+}
 export function createWeatherGenerator() {
   const cache = new LruMap(CACHE_LIMIT);
   const inflight = new Map();

@@ -4,15 +4,18 @@ import { createWeatherRequestSignature, verifyWeatherRequestSignature } from "./
 const API_BASE = "https://api.open-meteo.com/v1/forecast";
 const WEATHER_MODELS = new Set([
   "best_match", "ecmwf_ifs", "ecmwf_ifs025", "ecmwf_aifs025_single",
-  "cma_grapes_global", "bom_access_global", "ncep_gfs_seamless",
-  "ncep_gfs_global", "ncep_gfs_graphcast025", "jma_seamless", "jma_msm",
-  "jma_gsm", "kma_seamless", "kma_ldps", "kma_gdps", "icon_seamless",
-  "icon_global", "icon_eu", "icon_d2", "cmc_gem_seamless",
-  "cmc_gem_gdps", "cmc_gem_rdps", "cmc_gem_hrdps",
-  "meteofrance_seamless", "meteofrance_arpege_world",
-  "meteofrance_arpege_europe", "meteofrance_arome_france",
-  "metno_seamless", "knmi_seamless", "dmi_seamless",
-  "ukmo_seamless", "meteoswiss_icon_seamless", "geosphere_seamless"
+  "cma_grapes_global", "bom_access_global", "ncep_gfs_seamless", "ncep_gfs_global",
+  "ncep_hrrr_conus", "ncep_nbm_conus", "ncep_nam_conus", "ncep_gfs_graphcast025",
+  "ncep_aigfs025", "ncep_hgefs025_ensemble_mean", "jma_seamless", "jma_msm", "jma_gsm",
+  "kma_seamless", "kma_ldps", "kma_gdps", "icon_seamless", "icon_global", "icon_eu", "icon_d2",
+  "cmc_gem_seamless", "cmc_gem_gdps", "cmc_gem_rdps", "cmc_gem_hrdps", "cmc_gem_hrdps_west",
+  "meteofrance_seamless", "meteofrance_arpege_world", "meteofrance_arpege_europe",
+  "meteofrance_arome_france", "meteofrance_arome_france_hd", "italia_meteo_arpae_icon_2i",
+  "metno_seamless", "metno_nordic", "knmi_seamless", "knmi_harmonie_arome_europe",
+  "knmi_harmonie_arome_netherlands", "dmi_seamless", "dmi_harmonie_arome_europe",
+  "ukmo_seamless", "ukmo_global_deterministic_10km", "ukmo_uk_deterministic_2km",
+  "meteoswiss_icon_seamless", "meteoswiss_icon_ch1", "meteoswiss_icon_ch2",
+  "geosphere_seamless", "geosphere_arome_austria", "geosphere_claef_austria"
 ]);
 const signingSecret = process.env.WEATHER_REQUEST_SIGNING_SECRET ||
   (process.env.NODE_ENV === "production" ? "" : crypto.randomBytes(32).toString("hex"));
@@ -34,7 +37,7 @@ const DAILY_FIELDS = [
   "daylight_duration", "sunshine_duration"
 ];
 const CURRENT_FIELDS = [
-  "temperature_2m", "relative_humidity_2m", "dew_point_2m",
+  "temperature_2m", "relative_humidity_2m",
   "apparent_temperature", "is_day", "precipitation", "rain",
   "showers", "snowfall", "weather_code", "cloud_cover",
   "pressure_msl", "surface_pressure", "wind_speed_10m",

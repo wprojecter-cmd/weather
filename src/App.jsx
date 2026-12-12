@@ -27,6 +27,9 @@ function FlyTo({ point }) {
 export default function App() {
   const [point, setPoint] = useState(initial);
   const [weather, setWeather] = useState(null);
+  const [tileInfo, setTileInfo] = useState(null);
+  const [tileError, setTileError] = useState("");
+  const [requestEvents, setRequestEvents] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("Moscow");
@@ -52,7 +55,29 @@ export default function App() {
         throw new Error((data.error || "Не удалось загрузить погоду") + (data.upstream?.status ? " (HTTP " + data.upstream.status + ")" : "") + details);
       }
       setWeather(data);
-    } catch (e) { setError(e.message); setWeather(null); }
+      try {
+        const tileResponse = await fetch(`/api/weather/tiles?layer=${encodeURIComponent(weatherLayer)}&model=icon`);
+        const tileData = await tileResponse.json();
+        if (!tileResponse.ok) throw new Error(tileData.error || `Tile metadata HTTP ${tileResponse.status}`);
+        setTileInfo(tileData);
+        setTileError("");
+      } catch (tileFailure) {
+        setTileInfo(null);
+        setTileError(tileFailure.message);
+      }
+      try {
+        const logsResponse = await fetch("/api/weather/logs?limit=20");
+        const logsData = await logsResponse.json();
+        setRequestEvents(logsData.events || []);
+      } catch { /* diagnostics are best-effort */ }
+    } catch (e) {
+      setError(e.message); setWeather(null); setTileInfo(null);
+      try {
+        const logsResponse = await fetch("/api/weather/logs?limit=20");
+        const logsData = await logsResponse.json();
+        setRequestEvents(logsData.events || []);
+      } catch { /* keep the original request error visible */ }
+    }
     finally { setBusy(false); }
   }, [weatherLayer]);
   useEffect(() => { loadWeather(point); }, [point, loadWeather]);
@@ -144,7 +169,7 @@ export default function App() {
       <section className="map-area">
         <div className="map-toolbar">
           <div><span className="eyebrow">INTERACTIVE MAP</span><b>Исследуйте атмосферу</b></div>
-          <div className="layer-switch"><button className={layer==="none"?"selected":""} onClick={()=>setLayer("none")}>Карта</button><button className={layer==="radar"?"selected":""} onClick={()=>setLayer("radar")}>Радар RainViewer</button></div><select value={weatherLayer} onChange={e=>{setWeatherLayer(e.target.value);setLayer("none");}}>{WEATHER_LAYERS.map(x=><option key={x} value={x}>{x}</option>)}</select>
+          <div className="layer-switch"><button className={layer==="none"?"selected":""} onClick={()=>setLayer("none")}>Карта</button><button className={layer==="radar"?"selected":""} onClick={()=>setLayer("radar")}>Радар RainViewer</button><button className={layer==="weather"?"selected":""} onClick={()=>setLayer("weather")}>Прогноз Zoom Earth</button></div><select value={weatherLayer} onChange={e=>{setWeatherLayer(e.target.value);setLayer("weather");}}>{WEATHER_LAYERS.map(x=><option key={x} value={x}>{x}</option>)}</select>
         </div>
         <div className="map-frame">
           <MapContainer center={[point.lat,point.lon]} zoom={5} zoomControl={true} worldCopyJump>
@@ -153,11 +178,12 @@ export default function App() {
               <LayersControl.BaseLayer name="Уличная карта"><TileLayer attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/></LayersControl.BaseLayer>
               <LayersControl.BaseLayer name="Спутник"><TileLayer attribution="Tiles &copy; Esri" url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"/></LayersControl.BaseLayer>
             </LayersControl>
-            {selectedLayer && <TileLayer url={selectedLayer} opacity={opacity} attribution="RainViewer"/>}
+            {selectedLayer && <TileLayer key={selectedLayer} url={selectedLayer} opacity={opacity} attribution={layer === "weather" ? "Zoom Earth forecast" : "RainViewer"}/ >}
             <MapClick onPick={setPoint}/><FlyTo point={point}/>
             <Marker position={[point.lat,point.lon]} icon={pin}><Popup>{current ? fmt(current.temperature_2m,"°C") : "Загрузка погоды"}<br/>{weatherText[current?.weather_code] || "Выбранная точка"}</Popup></Marker>
           </MapContainer>
           <div className="map-hint">Нажмите на любую точку карты · координаты и погода обновятся</div>
+          {layer==="weather" && <div className="tile-status">{tileInfo ? `ZOOM EARTH · ${tileInfo.model.toUpperCase()} · ${tileInfo.layer} · ${new Date(tileInfo.validTime).toLocaleString("ru-RU")}` : tileError || "Получение метаданных погодных тайлов…"}</div>}
           {layer==="radar" && <div className="opacity-control"><label>ПРОЗРАЧНОСТЬ РАДАРА <b>{Math.round(opacity*100)}%</b></label><input type="range" min="0.1" max="1" step="0.05" value={opacity} onChange={e=>setOpacity(Number(e.target.value))}/></div>}
           <div className="map-attribution">ZOOM EARTH DATA · WEATHER TILES</div>
         </div>

@@ -100,13 +100,13 @@ app.get("/api/satellite/geocolor/:source/:date/:time/:z/:y/:x.jpg", async (req, 
       const detail = (await upstream.text()).slice(0, 200);
       return res.status(upstream.status).json({ error: `Zoom Earth GeoColor HTTP ${upstream.status}`, detail });
     }
-    const contentType = upstream.headers.get("content-type") || "";
-    if (!contentType.toLowerCase().includes("image/jpeg")) {
-      return res.status(502).json({ error: "Zoom Earth returned a non-JPEG GeoColor tile", contentType });
+    const contentType = (upstream.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (!["image/jpeg", "image/png"].includes(contentType)) {
+      return res.status(502).json({ error: "Zoom Earth returned an unsupported GeoColor tile type", contentType });
     }
     const bytes = Buffer.from(await upstream.arrayBuffer());
     res.set({
-      "Content-Type": "image/jpeg",
+      "Content-Type": contentType,
       "Content-Length": String(bytes.length),
       "Cache-Control": "public, max-age=3600",
       "X-Content-Type-Options": "nosniff"

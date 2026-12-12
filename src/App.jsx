@@ -9,7 +9,9 @@ const pin = new L.Icon({
   iconSize: [25, 41], iconAnchor: [12, 41]
 });
 const initial = { lat: 55.7539, lon: 37.6208 };
-const weatherText = { 0:"Ясно",1:"Преимущественно ясно",2:"Переменная облачность",3:"Пасмурно",45:"Туман",48:"Изморозь",51:"Лёгкая морось",53:"Морось",55:"Сильная морось",61:"Небольшой дождь",63:"Дождь",65:"Сильный дождь",71:"Небольшой снег",73:"Снег",75:"Сильный снег",80:"Ливень",81:"Сильный ливень",82:"Очень сильный ливень",95:"Гроза",96:"Гроза с градом",99:"Сильная гроза" };
+const weatherText = {};
+const WEATHER_LAYERS = ["precipitation","wind-speed","wind-gusts","temperature","temperature-feel","temperature-wet-bulb","humidity","dew-point","pressure"];
+const HOURLY_FIELDS = ["cloud","rain","snow","windSpeed","windDirection","windGusts","temperature","temperatureFeel","temperatureWetBulb","humidity","dewPoint","pressure"];
 const fmt = (v, unit = "") => Number.isFinite(v) ? `${Math.round(v)}${unit}` : "—";
 
 function MapClick({ onPick }) {
@@ -30,6 +32,7 @@ export default function App() {
   const [query, setQuery] = useState("Moscow");
   const [places, setPlaces] = useState([]);
   const [layer, setLayer] = useState("none");
+  const [weatherLayer, setWeatherLayer] = useState("temperature");
   const [opacity, setOpacity] = useState(0.72);
   const [tab, setTab] = useState("map");
   const [diagPayload, setDiagPayload] = useState('{"latitude":55.7539,"longitude":37.6208,"timeZone":true}');
@@ -42,7 +45,7 @@ export default function App() {
   const loadWeather = useCallback(async (p) => {
     setBusy(true); setError("");
     try {
-      const r = await fetch(`/api/weather?lat=${encodeURIComponent(p.lat)}&lon=${encodeURIComponent(p.lon)}`);
+      const r = await fetch("/api/weather", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ latitude: p.lat, longitude: p.lon, mode: "summary", layer: weatherLayer, model: "icon" }) });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || "Не удалось загрузить погоду");
       setWeather(data);
@@ -73,7 +76,7 @@ export default function App() {
     try {
       const payload = JSON.parse(diagPayload);
       if (!payload || Array.isArray(payload) || typeof payload !== "object") throw new Error("Нужен JSON-объект.");
-      const r = await fetch("/api/diagnostics/signature", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ payload }) });
+      const r = await fetch("/api/weather/preview", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || "Ошибка диагностики");
       setDiagResult(data);
@@ -93,9 +96,10 @@ export default function App() {
     finally { setDiagVerifyBusy(false); }
   };
 
-  const current = weather?.current;
-  const daily = weather?.daily;
   const hourly = weather?.hourly;
+  const current = hourly?.data?.[0] || hourly?.[0] || hourly?.current || hourly;
+  const daily = weather?.daily;
+  const hourlyValue = (key) => { const value = current?.[key] ?? current?.[key.replace(/[A-Z]/g, m => "_" + m.toLowerCase())]; return Array.isArray(value) ? value[0] : value; };
   const selectedLayer = useMemo(() => {
     if (layer === "radar") return "https://tilecache.rainviewer.com/v2/radar/nowcast/0/256/{z}/{x}/{y}/2/1_1.png";
     return null;
@@ -122,22 +126,22 @@ export default function App() {
         </div>
         {error && <div className="error">{error}</div>}
         <div className="metrics">
-          <Metric label="ОЩУЩАЕТСЯ" value={fmt(current?.apparent_temperature,"°")} icon="◉"/>
-          <Metric label="ВЛАЖНОСТЬ" value={fmt(current?.relative_humidity_2m,"%")} icon="⌁"/>
-          <Metric label="ВЕТЕР" value={fmt(current?.wind_speed_10m," км/ч")} icon="↗"/>
-          <Metric label="ДАВЛЕНИЕ" value={fmt(current?.pressure_msl," гПа")} icon="◌"/>
-          <Metric label="ОБЛАЧНОСТЬ" value={fmt(current?.cloud_cover,"%")} icon="☁"/>
-          <Metric label="ОСАДКИ" value={fmt(current?.precipitation," мм")} icon="⌁"/>
+          <Metric label="ОЩУЩАЕТСЯ" value={fmt(hourlyValue("temperatureFeel"),"°")} icon="◉"/>
+          <Metric label="ВЛАЖНОСТЬ" value={fmt(hourlyValue("humidity"),"%")} icon="⌁"/>
+          <Metric label="ВЕТЕР" value={fmt(hourlyValue("windSpeed")," км/ч")} icon="↗"/>
+          <Metric label="ДАВЛЕНИЕ" value={fmt(hourlyValue("pressure")," гПа")} icon="◌"/>
+          <Metric label="ОБЛАЧНОСТЬ" value={fmt(hourlyValue("cloud"),"%")} icon="☁"/>
+          <Metric label="ОСАДКИ" value={fmt(hourlyValue("rain")," мм")} icon="⌁"/>
         </div>
         <div className="section-heading"><span>ПРОГНОЗ НА 7 ДНЕЙ</span><span>{weather?.timezone_abbreviation || ""}</span></div>
         <div className="forecast-list">{daily?.time?.map((day,i)=><div className="forecast-row" key={day}><span>{new Date(day+"T12:00:00").toLocaleDateString("ru-RU",{weekday:"short",day:"numeric"})}</span><span>{weatherText[daily.weather_code[i]] || "—"}</span><b>{fmt(daily.temperature_2m_max[i],"°")} <small>{fmt(daily.temperature_2m_min[i],"°")}</small></b></div>) || <div className="muted">{busy ? "Получаем прогноз…" : "Прогноз появится после загрузки."}</div>}</div>
-        <div className="updated">{busy ? "ОБНОВЛЕНИЕ…" : current ? "ДАННЫЕ OPEN-METEO · ОБНОВЛЯЮТСЯ ПРИ ВЫБОРЕ ТОЧКИ" : "ОЖИДАНИЕ ДАННЫХ"}</div>
+        <div className="updated">{busy ? "ОБНОВЛЕНИЕ…" : current ? "ДАННЫЕ ZOOM EARTH · ОБНОВЛЯЮТСЯ ПРИ ВЫБОРЕ ТОЧКИ" : "ОЖИДАНИЕ ДАННЫХ"}</div>
       </aside>
 
       <section className="map-area">
         <div className="map-toolbar">
           <div><span className="eyebrow">INTERACTIVE MAP</span><b>Исследуйте атмосферу</b></div>
-          <div className="layer-switch"><button className={layer==="none"?"selected":""} onClick={()=>setLayer("none")}>Карта</button><button className={layer==="radar"?"selected":""} onClick={()=>setLayer("radar")}>Радар осадков</button></div>
+          <div className="layer-switch"><button className={layer==="none"?"selected":""} onClick={()=>setLayer("none")}>Карта</button><button className={layer==="radar"?"selected":""} onClick={()=>setLayer("radar")}>Радар RainViewer</button></div><select value={weatherLayer} onChange={e=>{setWeatherLayer(e.target.value);setLayer("none");}}>{WEATHER_LAYERS.map(x=><option key={x} value={x}>{x}</option>)}</select>
         </div>
         <div className="map-frame">
           <MapContainer center={[point.lat,point.lon]} zoom={5} zoomControl={true} worldCopyJump>
@@ -152,12 +156,12 @@ export default function App() {
           </MapContainer>
           <div className="map-hint">Нажмите на любую точку карты · координаты и погода обновятся</div>
           {layer==="radar" && <div className="opacity-control"><label>ПРОЗРАЧНОСТЬ РАДАРА <b>{Math.round(opacity*100)}%</b></label><input type="range" min="0.1" max="1" step="0.05" value={opacity} onChange={e=>setOpacity(Number(e.target.value))}/></div>}
-          <div className="map-attribution">OPEN-METEO DATA · RAINVIEWER RADAR</div>
+          <div className="map-attribution">ZOOM EARTH DATA · WEATHER TILES</div>
         </div>
         <div className="hourly-strip"><div className="section-heading"><span>ПОЧАСОВОЙ ПРОГНОЗ</span><span>ЛОКАЛЬНОЕ ВРЕМЯ</span></div><div className="hours">{hourly?.time?.slice(0,12).map((t,i)=><div className="hour" key={t}><small>{new Date(t).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"})}</small><b>{fmt(hourly.temperature_2m[i],"°")}</b><span>☁ {fmt(hourly.precipitation_probability[i],"%")}</span></div>) || <p className="muted">Загрузка почасового прогноза…</p>}</div></div>
       </section>
     </section> : <Diagnostics payload={diagPayload} setPayload={setDiagPayload} result={diagResult} error={diagError} busy={diagBusy} run={runDiagnostic} verify={verifyDiagnostic} verification={diagVerification} verifyBusy={diagVerifyBusy}/>}
-    <footer><span>WEATHER ATLAS <b>•</b> GLOBAL WEATHER INTELLIGENCE</span><span>Данные: Open-Meteo · Карта: CARTO / OpenStreetMap · Радар: RainViewer</span></footer>
+    <footer><span>WEATHER ATLAS <b>•</b> GLOBAL WEATHER INTELLIGENCE</span><span>Данные: Zoom Earth · Карта: CARTO / OpenStreetMap · Радар: RainViewer</span></footer>
   </main>;
 }
 
@@ -167,11 +171,11 @@ function Diagnostics({payload,setPayload,result,error,busy,run,verify,verificati
   return <section className="diagnostics">
     <div className="eyebrow">DEVELOPER TOOLKIT / LOCAL ONLY</div>
     <h1>Request <em>diagnostics</em></h1>
-    <p className="muted diag-intro">Проверка структуры запроса и генерация локальной тестовой HMAC-подписи. Инструмент не обращается к Zoom Earth и не отправляет запросы во внешние сервисы.</p>
+    <p className="muted diag-intro">Предпросмотр реальной структуры JSON-запроса Zoom Earth. Подпись формируется сервером только при отправке прогноза; предпросмотр не вызывает внешний API.</p>
     <div className="diag-grid">
       <div className="diag-panel"><div className="section-heading"><span>01 / TEST PAYLOAD</span><span>JSON</span></div><textarea spellCheck="false" value={payload} onChange={e=>setPayload(e.target.value)}/><button className="primary-btn" onClick={run} disabled={busy}>{busy ? "ГЕНЕРАЦИЯ…" : "СОЗДАТЬ ТЕСТОВУЮ ПОДПИСЬ →"}</button>{error && <div className="error">{error}</div>}</div>
-      <div className="diag-panel"><div className="section-heading"><span>02 / REQUEST PREVIEW</span><span>SIMULATION</span></div>{result ? <><div className="diag-kv"><small>METHOD</small><b>{result.method}</b></div><div className="diag-kv"><small>ALGORITHM</small><b>HMAC-SHA256 · LOCAL TEST</b></div><div className="diag-kv"><small>TARGET</small><b>{result.target}</b></div><div className="diag-kv"><small>NETWORK SEND</small><b className="safe">DISABLED · FALSE</b></div><div className="diag-kv vertical"><small>HEADERS</small><code>{JSON.stringify(result.headers,null,2)}</code></div><div className="diag-kv vertical"><small>PAYLOAD</small><code>{JSON.stringify(result.payload,null,2)}</code></div><button className="primary-btn" onClick={verify} disabled={verifyBusy}>{verifyBusy ? "ПРОВЕРКА…" : "ПРОВЕРИТЬ СФОРМИРОВАННУЮ ПОДПИСЬ ✓"}</button>{verification && <div className={verification.valid ? "notice verify-ok" : "notice verify-fail"}><b>{verification.valid ? "ПОДПИСЬ ПОДТВЕРЖДЕНА" : "ПОДПИСЬ НЕ ПРОШЛА ПРОВЕРКУ"}</b><br/>{verification.note}<br/>Алгоритм: {verification.algorithm} · Сеть: не использовалась</div>}<div className="notice">{result.note}</div></> : <div className="empty-result">Результат диагностики появится здесь после запуска.</div>}</div>
+      <div className="diag-panel"><div className="section-heading"><span>02 / REQUEST PREVIEW</span><span>SIMULATION</span></div>{result ? <><div className="diag-kv"><small>METHOD</small><b>{result.method}</b></div><div className="diag-kv"><small>ALGORITHM</small><b>ZOOM EARTH REQUEST PREVIEW</b></div><div className="diag-kv"><small>TARGET</small><b>{result.target}</b></div><div className="diag-kv"><small>NETWORK</small><b className="safe">PREVIEW ONLY</b></div><div className="diag-kv vertical"><small>HEADERS</small><code>{JSON.stringify(result.headers,null,2)}</code></div><div className="diag-kv vertical"><small>PAYLOAD</small><code>{JSON.stringify(result.payload,null,2)}</code></div><button className="primary-btn" onClick={verify} disabled={verifyBusy}>{verifyBusy ? "ПРОВЕРКА…" : "ПРОВЕРИТЬ СФОРМИРОВАННУЮ ПОДПИСЬ ✓"}</button>{verification && <div className={verification.valid ? "notice verify-ok" : "notice verify-fail"}><b>{verification.valid ? "ПОДПИСЬ ПОДТВЕРЖДЕНА" : "ПОДПИСЬ НЕ ПРОШЛА ПРОВЕРКУ"}</b><br/>{verification.note}<br/>Алгоритм: {verification.algorithm} · Сеть: не использовалась</div>}<div className="notice">{result.note}</div></> : <div className="empty-result">Результат диагностики появится здесь после запуска.</div>}</div>
     </div>
-    <div className="notice wide-notice"><b>Важно о Request-Signature.</b> Эта лаборатория создаёт собственную подпись Weather Atlas для тестирования структуры запроса. Она не восстанавливает и не имитирует закрытый алгоритм Zoom Earth. Если вы вставляете заголовок, полученный в DevTools в разрешённом сценарии, не публикуйте его: такие значения могут быть чувствительными.</div>
+    <div className="notice wide-notice"><b>Preview.</b> Здесь показаны метод, endpoint, тело запроса и ожидаемые поля ответа. Внешний запрос выполняется только при выборе точки на карте.</div>
   </section>;
 }

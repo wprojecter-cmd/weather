@@ -1,7 +1,7 @@
 import express from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { generateWeather } from "./weather-generator.js";
+import { generateWeather, buildWeatherRequest } from "./weather-generator.js";
 import { createDiagnosticSignature, verifyDiagnosticSignature } from "./signature.js";
 
 const app = express();
@@ -35,6 +35,31 @@ async function fetchJson(url) {
 }
 
 app.get("/api/health", (_req, res) => res.json({ ok: true, service: "weather-atlas-api" }));
+
+app.post("/api/weather/preview", (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const request = buildWeatherRequest({
+      latitude: numberParam(body.latitude, -90, 90, "latitude"),
+      longitude: numberParam(body.longitude, -180, 180, "longitude"),
+      mode: String(body.mode || "summary"),
+      layer: String(body.layer || "temperature"),
+      model: String(body.model || "icon"),
+      modelVersion: body.modelVersion || process.env.WEATHER_MODEL_VERSION || undefined,
+      pro: String(body.pro || "false") === "true"
+    });
+    res.set("Cache-Control", "no-store");
+    res.json({
+      method: request.method,
+      target: request.url,
+      signatureHeader: "Request-Signature (generated server-side at send time)",
+      cacheKey: request.cacheKey,
+      expectedResponse: ["metadata", request.isDaily ? "daily" : "hourly"],
+      payload: request.params,
+      networkAttempted: false
+    });
+  } catch (error) { next(error); }
+});
 
 app.get("/api/weather", async (req, res, next) => {
   try {

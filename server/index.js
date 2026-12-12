@@ -42,13 +42,10 @@ app.get("/api/weather", async (req, res, next) => {
       latitude: numberParam(req.query.lat, -90, 90, "latitude"),
       longitude: numberParam(req.query.lon, -180, 180, "longitude"),
       mode: String(req.query.mode || "summary"),
-      forecastDays: req.query.days || 7,
-      hourlyHours: req.query.hours || 48,
-      model: String(req.query.model || "best_match"),
-      temperatureUnit: String(req.query.temperatureUnit || "celsius"),
-      windSpeedUnit: String(req.query.windSpeedUnit || "kmh"),
-      precipitationUnit: String(req.query.precipitationUnit || "mm"),
-      timezone: String(req.query.timezone || "auto")
+      layer: String(req.query.layer || "satellite"),
+      model: String(req.query.model || "icon"),
+      modelVersion: req.query.modelVersion || process.env.WEATHER_MODEL_VERSION || undefined,
+      pro: String(req.query.pro || "false") === "true"
     });
     res.set("Cache-Control", "no-store");
     res.json(data);

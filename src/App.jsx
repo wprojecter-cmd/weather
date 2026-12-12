@@ -142,7 +142,7 @@ export default function App() {
   };
 
   const hourly = weather?.hourly;
-  const current = hourly?.data?.[0] || hourly?.[0] || hourly?.current || hourly;
+  const current = hourly?.hours?.[0] || hourly?.data?.[0] || hourly?.[0] || hourly?.current || hourly;
   const daily = weather?.daily;
   const hourlyValue = (key) => { const value = current?.[key] ?? current?.[key.replace(/[A-Z]/g, m => "_" + m.toLowerCase())]; return Array.isArray(value) ? value[0] : value; };
   const selectedLayer = useMemo(() => {
@@ -206,7 +206,7 @@ export default function App() {
           {layer==="radar" && <div className="opacity-control"><label>ПРОЗРАЧНОСТЬ РАДАРА <b>{Math.round(opacity*100)}%</b></label><input type="range" min="0.1" max="1" step="0.05" value={opacity} onChange={e=>setOpacity(Number(e.target.value))}/></div>}
           <div className="map-attribution">ZOOM EARTH DATA · WEATHER TILES</div>
         </div>
-        <div className="hourly-strip"><div className="section-heading"><span>ПОЧАСОВОЙ ПРОГНОЗ</span><span>ЛОКАЛЬНОЕ ВРЕМЯ</span></div><div className="hours">{Array.isArray(hourly?.temperature) ? hourly.temperature.slice(0,12).map((v,i)=><div className="hour" key={i}><small>+{i} ч</small><b>{fmt(v,"°")}</b><span>☁ {fmt(hourly.cloud?.[i],"%")}</span></div>) : null || <p className="muted">Загрузка почасового прогноза…</p>}</div></div>
+        <div className="hourly-strip"><div className="section-heading"><span>ПОЧАСОВОЙ ПРОГНОЗ</span><span>ЛОКАЛЬНОЕ ВРЕМЯ</span></div><div className="hours">{Array.isArray(hourly?.hours) ? hourly.hours.slice(0,12).map((row,i)=><div className="hour" key={row.date || i}><small>{row.date ? new Date(row.date).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"}) : `+${i} ч`}</small><b>{fmt(row.temperature,"°")}</b><span>☁ {fmt(row.cloud,"%")}</span></div>) : <p className="muted">Загрузка почасового прогноза…</p>}</div></div>
         <div className="hourly-strip request-log">
           <div className="section-heading"><span>ПОСЛЕДНИЕ ЗАПРОСЫ ПРОГНОЗА</span><button onClick={async()=>{const r=await fetch("/api/weather/logs?limit=30");const d=await r.json();setRequestEvents(d.events||[]);}}>ОБНОВИТЬ</button></div>
           {requestEvents.length ? requestEvents.slice(0,12).map(event=><div className="request-log-row" key={event.id}><b>{event.phase}</b><span>{event.model || "—"} / {event.layer || "—"}</span><span>{event.upstreamStatus ? `HTTP ${event.upstreamStatus}` : event.status ? `HTTP ${event.status}` : ""}</span><small>{event.error || (event.durationMs !== undefined ? `${event.durationMs} ms` : event.at)}</small></div>) : <p className="muted">Логи появятся после первого запроса.</p>}

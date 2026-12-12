@@ -144,7 +144,10 @@ class LruMap extends Map {
   }
 }
 
-async function requestWeather(request, { fetchImpl = globalThis.fetch, timeoutMs = REQUEST_TIMEOUT_MS, now = Date.now, random = Math.random } = {}) {
+async function requestWeather(request, { fetchImpl = globalThis.fetch, timeoutMs = REQUEST_TIMEOUT_MS, now = Date.now, random = Math.random, onEvent = () => {} } = {}) {
+  const startedAt = Date.now();
+  const requestId = `wx-${startedAt}-${Math.random().toString(36).slice(2, 7)}`;
+  const log = (event) => onEvent({ requestId, mode: request.mode, latitude: request.latitude, longitude: request.longitude, model: request.params.hourly?.model || null, layer: request.params.hourly ? "hourly" : "daily", ...event });
   if (typeof fetchImpl !== "function") throw new Error("fetch is not available");
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -156,7 +159,10 @@ async function requestWeather(request, { fetchImpl = globalThis.fetch, timeoutMs
     const response = await fetchImpl(request.url, {
       method: "POST", headers, body: JSON.stringify(request.params), signal: controller.signal
     });
-    if (response.status === 204) return undefined;
+    if (response.status === 204) {
+      log({ phase: "response-empty", upstreamStatus: 204, durationMs: Date.now() - startedAt });
+      return undefined;
+    }
     const contentType = response.headers?.get?.("Content-Type") || "";
     let data;
     if (contentType.includes("json")) data = await response.json();
@@ -164,6 +170,8 @@ async function requestWeather(request, { fetchImpl = globalThis.fetch, timeoutMs
       const body = await response.text();
       const error = httpError(response.ok ? "Weather API returned a non-JSON response" : "Weather API request failed", response.status);
       error.providerBody = String(body || "").slice(0, 4000);
+      error.providerStatus = response.status;
+      log({ phase: "response-invalid", upstreamStatus: response.status, responseBytes: String(body || "").length, bodyPreview: String(body || "").slice(0, 500), durationMs: Date.now() - startedAt });
       error.providerStatusText = response.statusText || "";
       throw error;
     }
@@ -184,6 +192,7 @@ async function requestWeather(request, { fetchImpl = globalThis.fetch, timeoutMs
       error.providerStatus = response.status;
       throw error;
     }
+    log({ phase: "response-success", upstreamStatus: response.status, responseKeys: Object.keys(data || {}), metadataKeys: Object.keys(data?.metadata || {}), hourlyKeys: Object.keys(data?.hourly || {}), dailyKeys: Object.keys(data?.daily || {}), durationMs: Date.now() - startedAt });
     return { data, upstreamStatus: response.status, upstreamStatusText: response.statusText || "OK" };
   } catch (error) {
     if (controller.signal.aborted) throw httpError("Timeout", 408);
@@ -207,7 +216,7 @@ export function createWeatherGenerator() {
   };
   const load = async (request, options = {}, attempt = 1) => {
     try {
-      const upstream = await requestWeather(request, options);
+      const upstream = await requestWeather(request, { ...options, onEvent: options.onEvent });
       const data = upstream?.data;
       if (!data || !data.metadata || (request.isDaily ? !data.daily : !data.hourly)) {
         throw httpError("Invalid weather API response", 502);
@@ -218,7 +227,9 @@ export function createWeatherGenerator() {
         weatherAtlas: {
           upstreamStatus: upstream.upstreamStatus,
           upstreamStatusText: upstream.upstreamStatusText,
-          receivedAt: new Date().toISOString()
+          receivedAt: new Date().toISOString(),
+          responseKeys: Object.keys(data || {}),
+          metadataKeys: Object.keys(data.metadata || {})
         }
       };
       save(request.cacheKey, entry);

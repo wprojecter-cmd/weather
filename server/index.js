@@ -94,6 +94,8 @@ const handleWeatherRequest = async (req, res, next) => {
       model: String(input.model || "icon"),
       modelVersion: input.modelVersion || process.env.WEATHER_MODEL_VERSION || undefined,
       pro: String(input.pro || "false") === "true"
+    }, {
+      onEvent: event => recordWeatherEvent(event)
     });
     res.set("Cache-Control", "no-store");
     res.json(data);

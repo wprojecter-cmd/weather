@@ -162,15 +162,29 @@ async function requestWeather(request, { fetchImpl = globalThis.fetch, timeoutMs
     if (contentType.includes("json")) data = await response.json();
     else {
       const body = await response.text();
-      if (!response.ok) throw httpError(body || response.statusText || "Weather API request failed", response.status);
-      throw httpError("Weather API returned a non-JSON response", response.status);
+      const error = httpError(response.ok ? "Weather API returned a non-JSON response" : "Weather API request failed", response.status);
+      error.providerBody = String(body || "").slice(0, 4000);
+      error.providerStatusText = response.statusText || "";
+      throw error;
     }
-    if (!response.ok) throw httpError(data?.error || data || response.statusText || "Weather API request failed", response.status);
-    if (data && typeof data === "object" && data.error) throw httpError(data.error, response.status);
+    if (!response.ok) {
+      const error = httpError(typeof data?.error === "string" ? data.error : "Weather API returned HTTP " + response.status, response.status);
+      error.providerBody = JSON.stringify(data).slice(0, 4000);
+      error.providerStatusText = response.statusText || "";
+      throw error;
+    }
+    if (data && typeof data === "object" && data.error) {
+      const error = httpError(String(data.error), response.status);
+      error.providerBody = JSON.stringify(data).slice(0, 4000);
+      throw error;
+    }
     if (data && (data.metadata == null || (request.isDaily ? data.daily == null : data.hourly == null))) {
-      throw httpError("Weather API response is missing required fields", 502);
+      const error = httpError("Weather API response is missing required fields", 502);
+      error.providerBody = JSON.stringify(data).slice(0, 4000);
+      error.providerStatus = response.status;
+      throw error;
     }
-    return data;
+    return { data, upstreamStatus: response.status, upstreamStatusText: response.statusText || "OK" };
   } catch (error) {
     if (controller.signal.aborted) throw httpError("Timeout", 408);
     if (error?.status) throw error;
@@ -193,11 +207,20 @@ export function createWeatherGenerator() {
   };
   const load = async (request, options = {}, attempt = 1) => {
     try {
-      const data = await requestWeather(request, options);
+      const upstream = await requestWeather(request, options);
+      const data = upstream?.data;
       if (!data || !data.metadata || (request.isDaily ? !data.daily : !data.hourly)) {
         throw httpError("Invalid weather API response", 502);
       }
-      const entry = { ...data, metadata: { ...data.metadata } };
+      const entry = {
+        ...data,
+        metadata: { ...data.metadata },
+        weatherAtlas: {
+          upstreamStatus: upstream.upstreamStatus,
+          upstreamStatusText: upstream.upstreamStatusText,
+          receivedAt: new Date().toISOString()
+        }
+      };
       save(request.cacheKey, entry);
       return entry;
     } catch (error) {
@@ -213,7 +236,7 @@ export function createWeatherGenerator() {
   const generateWeather = async (input, options = {}) => {
     const request = buildWeatherRequest(input);
     const cached = getFresh(request);
-    if (cached) return { ...cached, generator: { cache: "HIT", cacheKey: request.cacheKey } };
+    if (cached) return { ...cached, generator: { ...(cached.weatherAtlas || {}), cache: "HIT", cacheKey: request.cacheKey } };
     let task = inflight.get(request.cacheKey);
     const shared = Boolean(task);
     if (!task) {
@@ -225,7 +248,7 @@ export function createWeatherGenerator() {
     const entry = await task;
     return {
       ...entry,
-      generator: { cache: shared ? "INFLIGHT_SHARED" : "MISS", cacheKey: request.cacheKey }
+      generator: { ...(entry.weatherAtlas || {}), cache: shared ? "INFLIGHT_SHARED" : "MISS", cacheKey: request.cacheKey }
     };
   };
   const prefetchWeather = async (input, options = {}) => {

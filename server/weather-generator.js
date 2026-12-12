@@ -209,13 +209,13 @@ export function prefetchWeather(input, options = {}) {
   }
 
   const task = loadWeatherRequest(request, options)
-    .then(() => ({ prefetched: true, cacheKey: request.cacheKey, mode: request.mode }))
-    .catch(error => ({ prefetched: false, cacheKey: request.cacheKey, error: error.message }))
     .finally(() => {
       if (inflight.get(request.cacheKey) === task) inflight.delete(request.cacheKey);
     });
   inflight.set(request.cacheKey, task);
-  return task;
+  return task
+    .then(() => ({ prefetched: true, cacheKey: request.cacheKey, mode: request.mode }))
+    .catch(error => ({ prefetched: false, cacheKey: request.cacheKey, error: error.message }));
 }
 
 // load(...): cache -> shared in-flight request -> provider load -> stale fallback.

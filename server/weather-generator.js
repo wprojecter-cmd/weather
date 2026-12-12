@@ -1,4 +1,5 @@
 const API_BASE = "https://api.open-meteo.com/v1/forecast";
+const CACHE_LIMIT = 500;
 const cache = new Map();
 const inflight = new Map();
 
@@ -18,14 +19,16 @@ const CURRENT_FIELDS = [
   "wind_direction_10m"
 ];
 
+const httpError = (message, status = 400) => Object.assign(new Error(message), { status });
+
 export function normalizeCoordinates(latitude, longitude) {
   const lat = Number(latitude);
   const lon = Number(longitude);
   if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
-    throw Object.assign(new Error("Invalid latitude: expected -90..90"), { status: 400 });
+    throw httpError("Invalid latitude: expected -90..90");
   }
   if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
-    throw Object.assign(new Error("Invalid longitude: expected -180..180"), { status: 400 });
+    throw httpError("Invalid longitude: expected -180..180");
   }
   return {
     latitude: Math.round(lat * 1000) / 1000,
@@ -33,11 +36,19 @@ export function normalizeCoordinates(latitude, longitude) {
   };
 }
 
-export function buildWeatherRequest({ latitude, longitude, mode = "summary", forecastDays = 7, hourlyHours = 48 }) {
+// Pl(type): normalize coordinates, construct provider parameters and a stable cache key.
+export function buildWeatherRequest({
+  latitude,
+  longitude,
+  mode = "summary",
+  forecastDays = 7,
+  hourlyHours = 48
+}) {
   const point = normalizeCoordinates(latitude, longitude);
   if (!["summary", "hourly", "daily"].includes(mode)) {
-    throw Object.assign(new Error("mode must be summary, hourly, or daily"), { status: 400 });
+    throw httpError("mode must be summary, hourly, or daily");
   }
+
   const days = Math.max(1, Math.min(16, Math.trunc(Number(forecastDays) || 7)));
   const hours = Math.max(1, Math.min(168, Math.trunc(Number(hourlyHours) || 48)));
   const params = {
@@ -46,16 +57,25 @@ export function buildWeatherRequest({ latitude, longitude, mode = "summary", for
     timezone: "auto",
     forecast_days: String(days)
   };
+
   if (mode === "summary" || mode === "hourly") {
     params.hourly = HOURLY_FIELDS.join(",");
     params.forecast_hours = String(hours);
   }
   if (mode === "summary") params.current = CURRENT_FIELDS.join(",");
   if (mode === "summary" || mode === "daily") params.daily = DAILY_FIELDS.join(",");
+
   const cacheKey = [
-    mode, point.latitude.toFixed(3), point.longitude.toFixed(3),
-    days, mode === "summary" || mode === "hourly" ? hours : 0
+    mode,
+    point.latitude.toFixed(3),
+    point.longitude.toFixed(3),
+    days,
+    mode === "summary" || mode === "hourly" ? hours : 0,
+    params.current || "",
+    params.hourly || "",
+    params.daily || ""
   ].join("~");
+
   return {
     mode,
     cacheKey,
@@ -66,27 +86,28 @@ export function buildWeatherRequest({ latitude, longitude, mode = "summary", for
   };
 }
 
-function ttlFor(entry, mode) {
-  if (mode !== "daily" && mode !== "summary") return 55_000;
-  const zone = entry?.timezone;
-  if (!zone) return 55_000;
-  try {
-    const parts = new Intl.DateTimeFormat("en-GB", {
-      timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23"
-    }).formatToParts(new Date());
-    const hour = Number(parts.find(p => p.type === "hour")?.value);
-    const minute = Number(parts.find(p => p.type === "minute")?.value);
-    const localMinute = hour * 60 + minute;
-    return localMinute <= 15 || localMinute >= 1425 ? 600_000 : 55_000;
-  } catch {
-    return 55_000;
-  }
+// zl(request): cache freshness. Daily products are refreshed less frequently.
+export function isWeatherCacheFresh(entry, mode, now = Date.now()) {
+  if (!entry?.metadata?.responseTime) return false;
+  const ttl = mode === "daily" ? 600_000 : 55_000;
+  return now - entry.metadata.responseTime <= ttl;
 }
 
-function freshEntry(key, mode) {
-  const entry = cache.get(key);
-  if (!entry) return null;
-  return Date.now() - entry.metadata.responseTime <= ttlFor(entry.data, mode) ? entry : null;
+function readFreshCache(request) {
+  const entry = cache.get(request.cacheKey);
+  if (!entry || !isWeatherCacheFresh(entry, request.mode)) return null;
+  // Refresh insertion order to keep the Map as a small LRU cache.
+  cache.delete(request.cacheKey);
+  cache.set(request.cacheKey, entry);
+  return entry;
+}
+
+function writeCache(key, entry) {
+  cache.delete(key);
+  cache.set(key, entry);
+  while (cache.size > CACHE_LIMIT) {
+    cache.delete(cache.keys().next().value);
+  }
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -95,10 +116,10 @@ async function fetchWithRetry(url, { attempts = 3, timeoutMs = 12_000 } = {}) {
   let lastError;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(new Error("Weather provider timed out")), timeoutMs);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(url, {
-        headers: { "User-Agent": "WeatherAtlas/1.1 (weather dashboard)" },
+        headers: { "User-Agent": "WeatherAtlas/1.2 (weather dashboard)" },
         signal: controller.signal
       });
       if (!response.ok) {
@@ -108,10 +129,12 @@ async function fetchWithRetry(url, { attempts = 3, timeoutMs = 12_000 } = {}) {
       }
       return await response.json();
     } catch (error) {
-      lastError = error;
-      const retryable = error.name === "AbortError" || error.retryable || error instanceof TypeError;
+      lastError = controller.signal.aborted
+        ? Object.assign(new Error("Weather provider request timed out"), { retryable: true })
+        : error;
+      const retryable = lastError.retryable || lastError instanceof TypeError;
       if (!retryable || attempt === attempts) break;
-      await sleep(500 * attempt);
+      await sleep(400 * attempt);
     } finally {
       clearTimeout(timeout);
     }
@@ -119,57 +142,111 @@ async function fetchWithRetry(url, { attempts = 3, timeoutMs = 12_000 } = {}) {
   throw lastError || new Error("Weather provider request failed");
 }
 
-export async function generateWeather(input, options = {}) {
+function validateResponse(data, mode) {
+  if (!data || typeof data !== "object" || !data.timezone) {
+    throw new Error("Weather provider response failed metadata validation");
+  }
+  if (mode === "hourly" && !data.hourly) throw new Error("Weather response is missing hourly data");
+  if (mode === "daily" && !data.daily) throw new Error("Weather response is missing daily data");
+  if (mode === "summary" && (!data.current || !data.hourly || !data.daily)) {
+    throw new Error("Weather response is missing current, hourly, or daily data");
+  }
+}
+
+// jl(request): the single provider-loading path used by normal loads and prefetches.
+async function loadWeatherRequest(request, options = {}) {
+  const data = await fetchWithRetry(request.url, options);
+  validateResponse(data, request.mode);
+  const entry = {
+    data,
+    metadata: {
+      responseTime: Date.now(),
+      timezone: data.timezone,
+      mode: request.mode,
+      latitude: request.latitude,
+      longitude: request.longitude
+    }
+  };
+  writeCache(request.cacheKey, entry);
+  return entry;
+}
+
+function serializeEntry(entry, request, cacheStatus, options = {}) {
+  return {
+    ...entry.data,
+    generator: {
+      mode: request.mode,
+      cacheKey: request.cacheKey,
+      cache: cacheStatus,
+      responseTime: entry.metadata.responseTime,
+      ageMs: Date.now() - entry.metadata.responseTime,
+      timezone: entry.metadata.timezone,
+      normalizedCoordinates: {
+        latitude: request.latitude,
+        longitude: request.longitude
+      },
+      params: request.params,
+      retryPolicy: {
+        maxAttempts: options.attempts || 3,
+        backoffMs: [400, 800],
+        timeoutMs: options.timeoutMs || 12_000
+      }
+    }
+  };
+}
+
+// Fl(type): background prefetch skips summary, valid cache and duplicate in-flight work.
+export function prefetchWeather(input, options = {}) {
   const request = buildWeatherRequest(input);
-  const cached = freshEntry(request.cacheKey, request.mode);
-  if (cached) {
-    return { ...cached.data, generator: { ...cached.metadata, cache: "HIT", cacheKey: request.cacheKey, mode: request.mode } };
+  if (request.mode === "summary") {
+    return Promise.resolve({ skipped: true, reason: "summary-prefetch-disabled", cacheKey: request.cacheKey });
+  }
+  if (readFreshCache(request)) {
+    return Promise.resolve({ skipped: true, reason: "fresh-cache", cacheKey: request.cacheKey });
+  }
+  if (inflight.has(request.cacheKey)) {
+    return Promise.resolve({ skipped: true, reason: "already-in-flight", cacheKey: request.cacheKey });
   }
 
+  const task = loadWeatherRequest(request, options)
+    .then(() => ({ prefetched: true, cacheKey: request.cacheKey, mode: request.mode }))
+    .catch(error => ({ prefetched: false, cacheKey: request.cacheKey, error: error.message }))
+    .finally(() => {
+      if (inflight.get(request.cacheKey) === task) inflight.delete(request.cacheKey);
+    });
+  inflight.set(request.cacheKey, task);
+  return task;
+}
+
+// load(...): cache -> shared in-flight request -> provider load -> stale fallback.
+export async function generateWeather(input, options = {}) {
+  const request = buildWeatherRequest(input);
+  const cached = readFreshCache(request);
+  if (cached) return serializeEntry(cached, request, "HIT", options);
+
   let task = inflight.get(request.cacheKey);
-  let shared = Boolean(task);
+  const shared = Boolean(task);
   if (!task) {
-    task = (async () => {
-      try {
-        const data = await fetchWithRetry(request.url, options);
-        if (!data || typeof data !== "object" || !data.timezone) {
-          throw new Error("Weather provider response failed metadata validation");
-        }
-        if (request.mode === "hourly" && !data.hourly) throw new Error("Weather response is missing hourly data");
-        if (request.mode === "daily" && !data.daily) throw new Error("Weather response is missing daily data");
-        if (request.mode === "summary" && (!data.current || !data.hourly || !data.daily)) {
-          throw new Error("Weather response is missing current, hourly, or daily data");
-        }
-        const metadata = { responseTime: Date.now(), timezone: data.timezone };
-        const entry = { data, metadata };
-        cache.set(request.cacheKey, entry);
-        return entry;
-      } catch (error) {
+    task = loadWeatherRequest(request, options)
+      .catch(error => {
         const stale = cache.get(request.cacheKey);
-        if (stale) return { ...stale, stale: true };
+        if (stale) return { ...stale, stale: true, staleError: error.message };
         throw error;
-      } finally {
-        inflight.delete(request.cacheKey);
-      }
-    })();
+      })
+      .finally(() => {
+        if (inflight.get(request.cacheKey) === task) inflight.delete(request.cacheKey);
+      });
     inflight.set(request.cacheKey, task);
   }
 
   const entry = await task;
   const status = entry.stale ? "STALE_FALLBACK" : shared ? "INFLIGHT_SHARED" : "MISS";
   return {
-    ...entry.data,
-    generator: {
-      mode: request.mode,
-      cacheKey: request.cacheKey,
-      cache: status,
-      responseTime: entry.metadata.responseTime,
-      ageMs: Date.now() - entry.metadata.responseTime,
-      timezone: entry.metadata.timezone,
-      normalizedCoordinates: { latitude: request.latitude, longitude: request.longitude },
-      params: request.params,
-      retryPolicy: { maxAttempts: 3, backoffMs: [500, 1000], timeoutMs: options.timeoutMs || 12000 }
-    }
+    ...serializeEntry(entry, request, status, options),
+    ...(entry.stale ? { generator: {
+      ...serializeEntry(entry, request, status, options).generator,
+      staleError: entry.staleError
+    } } : {})
   };
 }
 

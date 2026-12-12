@@ -56,16 +56,6 @@ export default function App() {
       }
       setWeather(data);
       try {
-        const tileResponse = await fetch(`/api/weather/tiles?layer=${encodeURIComponent(weatherLayer)}&model=icon`);
-        const tileData = await tileResponse.json();
-        if (!tileResponse.ok) throw new Error(tileData.error || `Tile metadata HTTP ${tileResponse.status}`);
-        setTileInfo(tileData);
-        setTileError("");
-      } catch (tileFailure) {
-        setTileInfo(null);
-        setTileError(tileFailure.message);
-      }
-      try {
         const logsResponse = await fetch("/api/weather/logs?limit=20");
         const logsData = await logsResponse.json();
         setRequestEvents(logsData.events || []);
@@ -79,8 +69,34 @@ export default function App() {
       } catch { /* keep the original request error visible */ }
     }
     finally { setBusy(false); }
-  }, [weatherLayer]);
+  }, []);
   useEffect(() => { loadWeather(point); }, [point, loadWeather]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setTileInfo(null);
+    setTileError("");
+    fetch(`/api/weather/tiles?layer=${encodeURIComponent(weatherLayer)}&model=icon`)
+      .then(async response => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || `Tile metadata HTTP ${response.status}`);
+        return data;
+      })
+      .then(data => { if (!cancelled) setTileInfo(data); })
+      .catch(error => { if (!cancelled) setTileError(error.message); });
+    return () => { cancelled = true; };
+  }, [weatherLayer]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = () => fetch("/api/weather/logs?limit=30")
+      .then(response => response.json())
+      .then(data => { if (!cancelled) setRequestEvents(data.events || []); })
+      .catch(() => {});
+    refresh();
+    const interval = setInterval(refresh, 5000);
+    return () => { cancelled = true; clearInterval(interval); };
+  }, []);
 
   const search = async (e) => {
     e?.preventDefault();

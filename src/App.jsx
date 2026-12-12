@@ -48,7 +48,7 @@ export default function App() {
   const loadWeather = useCallback(async (p) => {
     setBusy(true); setError("");
     try {
-      const r = await fetch("/api/weather", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ latitude: p.lat, longitude: p.lon, mode: "summary", layer: weatherLayer, model: "icon" }) });
+      const r = await fetch("/api/weather", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ latitude: p.lat, longitude: p.lon, mode: "summary", model: "icon" }) });
       const data = await r.json();
       if (!r.ok) {
         const details = data.upstream?.body ? " · Ответ провайдера: " + data.upstream.body : "";

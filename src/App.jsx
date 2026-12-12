@@ -41,50 +41,140 @@ function GeoColorLayer({ opacity = 1, onStatus }) {
     let disposed = false, grid = null, refreshTimer = null;
     let timesBySource = {};
     const metadataUrl = "/api/satellite/geocolor/times";
+    const satelliteLongitude = {
+      "goes-west": -137.2,
+      "goes-east": -75.0,
+      "mtg-zero": 0,
+      "msg-iodc": 63.0,
+      "himawari": 140.7
+    };
     const normalizeLon = lon => ((lon + 180) % 360 + 360) % 360 - 180;
-    const sourceForLongitude = (rawLon, available) => {
-      const lon = normalizeLon(rawLon), has = id => Array.isArray(available[id]) && available[id].length > 0;
-      if (lon < -132.1875) return has("goes-west") ? "goes-west" : "goes-east";
-      if (lon < -25.3125) return has("goes-east") ? "goes-east" : "goes-west";
-      if (lon < 36.5625) return has("mtg-zero") ? "mtg-zero" : "msg-zero";
-      if (lon < 87.1875) return has("msg-iodc") ? "msg-iodc" : "msg-zero";
-      return has("himawari") ? "himawari" : "msg-iodc";
+    const availableSources = () => Object.keys(timesBySource).filter(id =>
+      Array.isArray(timesBySource[id]) && timesBySource[id].length > 0 && satelliteLongitude[id] !== undefined
+    );
+    const sourcesForTile = lon => {
+      const normalized = normalizeLon(lon);
+      return availableSources().sort((a, b) => {
+        const distance = id => Math.abs(normalizeLon(normalized - satelliteLongitude[id]));
+        return distance(a) - distance(b);
+      });
     };
     const closestTime = (list, now) => {
       if (!Array.isArray(list) || !list.length) return null;
-      let best = list[0], distance = Infinity;
-      for (const value of list) { const delta = Math.abs(value * 1000 - now); if (delta < distance) { distance = delta; best = value; } }
-      return distance <= 14400000 ? new Date(best * 1000) : null;
+      let best = null, distance = Infinity;
+      for (const value of list) {
+        const timestamp = Number(value) * 1000;
+        if (!Number.isFinite(timestamp)) continue;
+        const delta = Math.abs(timestamp - now);
+        if (delta < distance) { distance = delta; best = timestamp; }
+      }
+      return best !== null && distance <= 14400000 ? new Date(best) : null;
     };
-    const datePath = date => { const iso = date.toISOString(); return iso.slice(0, 10) + "/" + iso.slice(11, 13) + iso.slice(14, 16); };
-    const report = (source, date) => { if (!disposed && onStatus) onStatus({ source, date, metadataReady: true }); };
+    const datePath = date => {
+      const iso = date.toISOString();
+      return iso.slice(0, 10) + "/" + iso.slice(11, 13) + iso.slice(14, 16);
+    };
+    const report = (source, date, extra = {}) => {
+      if (!disposed && onStatus) onStatus({ source, date, metadataReady: true, ...extra });
+    };
     const install = () => {
-      if (disposed || !Object.keys(timesBySource).length) return;
+      if (disposed || !availableSources().length) return;
       if (grid) map.removeLayer(grid);
       const SatelliteGrid = L.GridLayer.extend({
         createTile(coords, done) {
           const tile = document.createElement("img");
-          tile.alt = ""; tile.setAttribute("role", "presentation"); tile.decoding = "async";
-          const n = Math.pow(2, coords.z), wrappedX = ((coords.x % n) + n) % n;
+          tile.alt = "";
+          tile.setAttribute("role", "presentation");
+          tile.decoding = "async";
+          const n = Math.pow(2, coords.z);
+          const wrappedX = ((coords.x % n) + n) % n;
+          if (coords.y < 0 || coords.y >= n) {
+            done(null, tile);
+            return tile;
+          }
           const center = map.unproject([wrappedX * 256 + 128, coords.y * 256 + 128], coords.z);
-          const source = sourceForLongitude(center.lng, timesBySource), date = closestTime(timesBySource[source], Date.now());
-          if (!date) { done(new Error("Нет доступного снимка для сектора " + source), tile); return tile; }
-          tile.onload = () => done(null, tile);
-          tile.onerror = () => done(new Error("Не удалось загрузить GeoColor: " + source), tile);
-          tile.src = "https://tiles.zoom.earth/geocolor/" + source + "/" + datePath(date) + "/" + coords.z + "/" + coords.y + "/" + wrappedX + ".jpg";
-          report(source, date);
+          const candidates = sourcesForTile(center.lng);
+          const attempted = [];
+          let candidateIndex = 0, completed = false;
+          const finish = error => {
+            if (completed) return;
+            completed = true;
+            done(error || null, tile);
+          };
+          const tryNextSource = () => {
+            if (disposed || completed) return;
+            if (candidateIndex >= candidates.length) {
+              finish(new Error("GeoColor: нет доступного снимка для этой области (проверены " + attempted.join(", ") + ")"));
+              return;
+            }
+            const source = candidates[candidateIndex++];
+            const date = closestTime(timesBySource[source], Date.now());
+            if (!date) { attempted.push(source + ":нет свежего снимка"); tryNextSource(); return; }
+            attempted.push(source);
+            tile.onload = () => {
+              // Zoom Earth may redirect uncovered satellite tiles to blank.png with HTTP 200.
+              // A tiny image is treated as an unavailable tile and another real satellite is tried.
+              if (tile.naturalWidth <= 2 || tile.naturalHeight <= 2) {
+                attempted[attempted.length - 1] += ":пустой тайл";
+                tile.onload = null;
+                tile.onerror = null;
+                tryNextSource();
+                return;
+              }
+              report(source, date, { latitude: center.lat, longitude: center.lng, fallback: attempted.length > 1 });
+              finish(null);
+            };
+            tile.onerror = () => {
+              attempted[attempted.length - 1] += ":ошибка загрузки";
+              tile.onload = null;
+              tile.onerror = null;
+              tryNextSource();
+            };
+            tile.src = "https://tiles.zoom.earth/geocolor/" + source + "/" + datePath(date) + "/" + coords.z + "/" + coords.y + "/" + wrappedX + ".jpg";
+          };
+          if (!candidates.length) {
+            finish(new Error("В метаданных Zoom Earth нет поддерживаемых спутниковых источников"));
+          } else {
+            tryNextSource();
+          }
           return tile;
         }
       });
-      grid = new SatelliteGrid({ tileSize: 256, opacity, maxZoom: 8, minZoom: 0, noWrap: false, updateWhenIdle: true });
+      grid = new SatelliteGrid({
+        tileSize: 256,
+        opacity,
+        maxZoom: 8,
+        minZoom: 0,
+        noWrap: false,
+        updateWhenIdle: true,
+        keepBuffer: 2
+      });
       grid.addTo(map);
     };
     const loadMetadata = () => fetch(metadataUrl, { cache: "no-cache" })
-      .then(response => { if (!response.ok) throw new Error("GeoColor metadata HTTP " + response.status); return response.json(); })
-      .then(data => { if (disposed) return; timesBySource = data && typeof data === "object" ? data : {}; if (!Object.keys(timesBySource).length) throw new Error("Пустой список спутниковых снимков Zoom Earth"); install(); });
-    loadMetadata().catch(error => { if (!disposed && onStatus) onStatus({ error: error.message, metadataReady: false }); });
-    refreshTimer = setInterval(() => loadMetadata().catch(error => { if (!disposed && onStatus) onStatus({ error: error.message, metadataReady: false }); }), 60000);
-    return () => { disposed = true; if (refreshTimer) clearInterval(refreshTimer); if (grid) map.removeLayer(grid); };
+      .then(response => {
+        if (!response.ok) throw new Error("GeoColor metadata HTTP " + response.status);
+        return response.json();
+      })
+      .then(data => {
+        if (disposed) return;
+        if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Некорректные метаданные Zoom Earth GeoColor");
+        timesBySource = data;
+        if (!availableSources().length) throw new Error("В метаданных нет доступных спутниковых источников GeoColor");
+        install();
+        if (onStatus) onStatus({ metadataReady: true, sources: availableSources(), refreshedAt: new Date() });
+      });
+    loadMetadata().catch(error => {
+      if (!disposed && onStatus) onStatus({ error: error.message, metadataReady: false });
+    });
+    refreshTimer = setInterval(() => loadMetadata().catch(error => {
+      if (!disposed && onStatus) onStatus({ error: error.message, metadataReady: false });
+    }), 60000);
+    return () => {
+      disposed = true;
+      if (refreshTimer) clearInterval(refreshTimer);
+      if (grid) map.removeLayer(grid);
+    };
   }, [map, opacity, onStatus]);
   return null;
 }

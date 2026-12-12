@@ -52,7 +52,7 @@ app.post("/api/weather/preview", (req, res, next) => {
     res.json({
       method: request.method,
       target: request.url,
-      signatureHeader: "Request-Signature (generated server-side at send time)",
+      signature: { header: "Request-Signature", generated: true, value: null, exposure: "not returned by server" },
       cacheKey: request.cacheKey,
       expectedResponse: ["metadata", request.isDaily ? "daily" : "hourly"],
       payload: request.params,
@@ -75,7 +75,17 @@ const handleWeatherRequest = async (req, res, next) => {
     });
     res.set("Cache-Control", "no-store");
     res.json(data);
-  } catch (error) { next(error); }
+  } catch (error) {
+    res.status(error.status || 502).json({
+      error: error.message || "Weather provider request failed",
+      upstream: {
+        status: error.providerStatus ?? error.status ?? null,
+        statusText: error.providerStatusText || null,
+        body: error.providerBody || null
+      },
+      networkAttempted: true
+    });
+  }
 };
 app.get("/api/weather", handleWeatherRequest);
 app.post("/api/weather", handleWeatherRequest);

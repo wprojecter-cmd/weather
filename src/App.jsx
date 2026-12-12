@@ -130,7 +130,7 @@ function GeoColorLayer({ opacity = 1, onStatus }) {
               tile.onerror = null;
               tryNextSource();
             };
-            tile.src = "https://tiles.zoom.earth/geocolor/" + source + "/" + datePath(date) + "/" + coords.z + "/" + coords.y + "/" + wrappedX + ".jpg";
+            tile.src = "/api/satellite/geocolor/" + source + "/" + datePath(date) + "/" + coords.z + "/" + coords.y + "/" + wrappedX + ".jpg";
           };
           if (!candidates.length) {
             finish(new Error("В метаданных Zoom Earth нет поддерживаемых спутниковых источников"));

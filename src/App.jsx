@@ -130,8 +130,9 @@ export default function App() {
   const hourlyValue = (key) => { const value = current?.[key] ?? current?.[key.replace(/[A-Z]/g, m => "_" + m.toLowerCase())]; return Array.isArray(value) ? value[0] : value; };
   const selectedLayer = useMemo(() => {
     if (layer === "radar") return "https://tilecache.rainviewer.com/v2/radar/nowcast/0/256/{z}/{x}/{y}/2/1_1.png";
+    if (layer === "weather" && tileInfo?.urlTemplate) return tileInfo.urlTemplate;
     return null;
-  }, [layer]);
+  }, [layer, tileInfo]);
 
   return <main className="app-shell">
     <header className="topbar">
@@ -188,6 +189,10 @@ export default function App() {
           <div className="map-attribution">ZOOM EARTH DATA · WEATHER TILES</div>
         </div>
         <div className="hourly-strip"><div className="section-heading"><span>ПОЧАСОВОЙ ПРОГНОЗ</span><span>ЛОКАЛЬНОЕ ВРЕМЯ</span></div><div className="hours">{Array.isArray(hourly?.temperature) ? hourly.temperature.slice(0,12).map((v,i)=><div className="hour" key={i}><small>+{i} ч</small><b>{fmt(v,"°")}</b><span>☁ {fmt(hourly.cloud?.[i],"%")}</span></div>) : null || <p className="muted">Загрузка почасового прогноза…</p>}</div></div>
+        <div className="hourly-strip request-log">
+          <div className="section-heading"><span>ПОСЛЕДНИЕ ЗАПРОСЫ ПРОГНОЗА</span><button onClick={async()=>{const r=await fetch("/api/weather/logs?limit=30");const d=await r.json();setRequestEvents(d.events||[]);}}>ОБНОВИТЬ</button></div>
+          {requestEvents.length ? requestEvents.slice(0,12).map(event=><div className="request-log-row" key={event.id}><b>{event.phase}</b><span>{event.model || "—"} / {event.layer || "—"}</span><span>{event.upstreamStatus ? `HTTP ${event.upstreamStatus}` : event.status ? `HTTP ${event.status}` : ""}</span><small>{event.error || (event.durationMs !== undefined ? `${event.durationMs} ms` : event.at)}</small></div>) : <p className="muted">Логи появятся после первого запроса.</p>}
+        </div>
       </section>
     </section> : <Diagnostics payload={diagPayload} setPayload={setDiagPayload} result={diagResult} error={diagError} busy={diagBusy} run={runDiagnostic} verify={()=>{}} verification={null} verifyBusy={false}/>}
     <footer><span>WEATHER ATLAS <b>•</b> GLOBAL WEATHER INTELLIGENCE</span><span>Данные: Zoom Earth · Карта: CARTO / OpenStreetMap · Радар: RainViewer</span></footer>

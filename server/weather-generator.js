@@ -1,4 +1,16 @@
+import crypto from "node:crypto";
+import { createWeatherRequestSignature, verifyWeatherRequestSignature } from "./signature.js";
+
 const API_BASE = "https://api.open-meteo.com/v1/forecast";
+const WEATHER_MODELS = new Set([
+  "best_match", "icon_seamless", "icon_global", "icon_eu", "icon_d2",
+  "gfs_seamless", "ncep_gfs_global", "ncep_gfs_graphcast025",
+  "ecmwf_ifs", "ecmwf_ifs025", "jma_seamless", "gem_global",
+  "meteofrance_seamless", "cma_grapes_global", "bom_access_global"
+]);
+const processSigningSecret = process.env.WEATHER_REQUEST_SIGNING_SECRET ||
+  process.env.DIAGNOSTIC_HMAC_SECRET || crypto.randomBytes(32).toString("hex");
+
 const CACHE_LIMIT = 500;
 const cache = new Map();
 const inflight = new Map();
@@ -49,7 +61,7 @@ export function buildWeatherRequest({
     throw httpError("mode must be summary, hourly, or daily");
   }
 
-  const days = Math.max(1, Math.min(16, Math.trunc(Number(forecastDays) || 7)));
+  if (!WEATHER_MODELS.has(model)) throw httpError("Unsupported weather model");\n  const days = Math.max(1, Math.min(16, Math.trunc(Number(forecastDays) || 7)));
   const hours = Math.max(1, Math.min(168, Math.trunc(Number(hourlyHours) || 48)));
   const params = {
     latitude: point.latitude,

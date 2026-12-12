@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { MapContainer, TileLayer, Marker, Popup, useMapEvents, LayersControl, useMap } from "react-leaflet";
+import { MapContainer, TileLayer, Marker, Popup, useMapEvents, useMap } from "react-leaflet";
 import L from "leaflet";
 
 const pin = new L.Icon({
@@ -47,6 +47,7 @@ export default function App() {
   const [query, setQuery] = useState("Moscow");
   const [places, setPlaces] = useState([]);
   const [layer, setLayer] = useState("weather");
+  const [baseMap, setBaseMap] = useState("dark");
   const [weatherLayer, setWeatherLayer] = useState("temperature");
   const [opacity, setOpacity] = useState(0.72);
   const [tab, setTab] = useState("map");
@@ -204,15 +205,14 @@ export default function App() {
       <section className="map-area">
         <div className="map-toolbar">
           <div><span className="eyebrow">INTERACTIVE MAP</span><b>Исследуйте атмосферу</b></div>
-          <div className="layer-switch"><button className={layer==="none"?"selected":""} onClick={()=>setLayer("none")}>Карта</button><button className={layer==="radar"?"selected":""} onClick={()=>setLayer("radar")}>Радар RainViewer</button><button className={layer==="weather"?"selected":""} onClick={()=>setLayer("weather")}>Прогноз Zoom Earth</button></div><select value={weatherLayer} onChange={e=>{setWeatherLayer(e.target.value);setLayer("weather");}}>{WEATHER_LAYERS.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select>
+          <div className="layer-switch"><button className={baseMap==="dark"?"selected":""} onClick={()=>setBaseMap("dark")}>Тёмная</button><button className={baseMap==="street"?"selected":""} onClick={()=>setBaseMap("street")}>Улицы</button><button className={baseMap==="satellite"?"selected":""} onClick={()=>setBaseMap("satellite")}>Спутник</button></div>
+          <div className="layer-switch"><button className={layer==="none"?"selected":""} onClick={()=>setLayer("none")}>Без слоя</button><button className={layer==="radar"?"selected":""} onClick={()=>setLayer("radar")}>Радар</button><button className={layer==="weather"?"selected":""} onClick={()=>setLayer("weather")}>Прогноз</button></div><select value={weatherLayer} onChange={e=>{setWeatherLayer(e.target.value);setLayer("weather");}}>{WEATHER_LAYERS.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select>
         </div>
         <div className="map-frame">
           <MapContainer center={[point.lat,point.lon]} zoom={5} zoomControl={true} worldCopyJump>
-            <LayersControl position="topright">
-              <LayersControl.BaseLayer checked name="Тёмная карта"><TileLayer attribution='&copy; <a href="https://carto.com/">CARTO</a>' url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"/></LayersControl.BaseLayer>
-              <LayersControl.BaseLayer name="Уличная карта"><TileLayer attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/></LayersControl.BaseLayer>
-              <LayersControl.BaseLayer name="Спутник"><TileLayer attribution="Tiles &copy; Esri" url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"/></LayersControl.BaseLayer>
-            </LayersControl>
+            {baseMap === "dark" && <TileLayer key="base-dark" attribution='&copy; <a href="https://carto.com/">CARTO</a>' url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"/>}
+            {baseMap === "street" && <TileLayer key="base-street" attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/>}
+            {baseMap === "satellite" && <TileLayer key="base-satellite" attribution='Imagery &copy; Esri, Maxar, Earthstar Geographics, and the GIS User Community' url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"/>}
             {selectedLayer && <TileLayer key={selectedLayer} url={selectedLayer} opacity={layer === "weather" ? tileOpacity : opacity} attribution={layer === "weather" ? "Zoom Earth forecast" : "RainViewer"} eventHandlers={layer === "weather" ? tileEventHandlers : undefined} />}
             <MapClick onPick={setPoint}/><FlyTo point={point}/>
             <Marker position={[point.lat,point.lon]} icon={pin}><Popup>{current ? fmt(current.temperature_2m,"°C") : "Загрузка погоды"}<br/>{weatherText[current?.weather_code] || "Выбранная точка"}</Popup></Marker>

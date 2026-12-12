@@ -40,7 +40,7 @@ function GeoColorLayer({ opacity = 1, onStatus }) {
   useEffect(() => {
     let disposed = false, grid = null, refreshTimer = null;
     let timesBySource = {};
-    const metadataUrl = "https://tiles.zoom.earth/data/times/geocolor.json";
+    const metadataUrl = "/api/satellite/geocolor/times";
     const normalizeLon = lon => ((lon + 180) % 360 + 360) % 360 - 180;
     const sourceForLongitude = (rawLon, available) => {
       const lon = normalizeLon(rawLon), has = id => Array.isArray(available[id]) && available[id].length > 0;

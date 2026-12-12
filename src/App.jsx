@@ -29,12 +29,12 @@ export default function App() {
   const [weather, setWeather] = useState(null);
   const [tileInfo, setTileInfo] = useState(null);
   const [tileError, setTileError] = useState("");
-  const [requestEvents, setRequestEvents] = useState([]);
+  const [requestEvents, setRequestEvents] = useState([]);\n  const [tileOpacity, setTileOpacity] = useState(0.72);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("Moscow");
   const [places, setPlaces] = useState([]);
-  const [layer, setLayer] = useState("none");
+  const [layer, setLayer] = useState("weather");
   const [weatherLayer, setWeatherLayer] = useState("temperature");
   const [opacity, setOpacity] = useState(0.72);
   const [tab, setTab] = useState("map");
@@ -195,13 +195,13 @@ export default function App() {
               <LayersControl.BaseLayer name="Уличная карта"><TileLayer attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/></LayersControl.BaseLayer>
               <LayersControl.BaseLayer name="Спутник"><TileLayer attribution="Tiles &copy; Esri" url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"/></LayersControl.BaseLayer>
             </LayersControl>
-            {selectedLayer && <TileLayer key={selectedLayer} url={selectedLayer} opacity={opacity} attribution={layer === "weather" ? "Zoom Earth forecast" : "RainViewer"} />}
+            {selectedLayer && <TileLayer key={selectedLayer} url={selectedLayer} opacity={layer === "weather" ? tileOpacity : opacity} attribution={layer === "weather" ? "Zoom Earth forecast" : "RainViewer"} />}
             <MapClick onPick={setPoint}/><FlyTo point={point}/>
             <Marker position={[point.lat,point.lon]} icon={pin}><Popup>{current ? fmt(current.temperature_2m,"°C") : "Загрузка погоды"}<br/>{weatherText[current?.weather_code] || "Выбранная точка"}</Popup></Marker>
           </MapContainer>
           <div className="map-hint">Нажмите на любую точку карты · координаты и погода обновятся</div>
           {layer==="weather" && <div className="tile-status">{tileInfo ? `ZOOM EARTH · ${tileInfo.model.toUpperCase()} · ${tileInfo.layer} · ${new Date(tileInfo.validTime).toLocaleString("ru-RU")}` : tileError || "Получение метаданных погодных тайлов…"}</div>}
-          {layer==="radar" && <div className="opacity-control"><label>ПРОЗРАЧНОСТЬ РАДАРА <b>{Math.round(opacity*100)}%</b></label><input type="range" min="0.1" max="1" step="0.05" value={opacity} onChange={e=>setOpacity(Number(e.target.value))}/></div>}
+          {layer==="weather" && <div className="opacity-control"><label>ПРОЗРАЧНОСТЬ ПРОГНОЗА <b>{Math.round(tileOpacity*100)}%</b></label><input type="range" min="0.1" max="1" step="0.05" value={tileOpacity} onChange={e=>setTileOpacity(Number(e.target.value))}/></div>}\n          {layer==="radar" && <div className="opacity-control"><label>ПРОЗРАЧНОСТЬ РАДАРА <b>{Math.round(opacity*100)}%</b></label><input type="range" min="0.1" max="1" step="0.05" value={opacity} onChange={e=>setOpacity(Number(e.target.value))}/></div>}
           <div className="map-attribution">ZOOM EARTH DATA · WEATHER TILES</div>
         </div>
         <div className="hourly-strip"><div className="section-heading"><span>ПОЧАСОВОЙ ПРОГНОЗ</span><span>ЛОКАЛЬНОЕ ВРЕМЯ</span></div><div className="hours">{Array.isArray(hourly?.temperature) ? hourly.temperature.slice(0,12).map((v,i)=><div className="hour" key={i}><small>+{i} ч</small><b>{fmt(v,"°")}</b><span>☁ {fmt(hourly.cloud?.[i],"%")}</span></div>) : null || <p className="muted">Загрузка почасового прогноза…</p>}</div></div>

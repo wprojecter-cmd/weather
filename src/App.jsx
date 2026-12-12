@@ -178,7 +178,7 @@ export default function App() {
               <LayersControl.BaseLayer name="Уличная карта"><TileLayer attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/></LayersControl.BaseLayer>
               <LayersControl.BaseLayer name="Спутник"><TileLayer attribution="Tiles &copy; Esri" url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"/></LayersControl.BaseLayer>
             </LayersControl>
-            {selectedLayer && <TileLayer key={selectedLayer} url={selectedLayer} opacity={opacity} attribution={layer === "weather" ? "Zoom Earth forecast" : "RainViewer"}/ >}
+            {selectedLayer && <TileLayer key={selectedLayer} url={selectedLayer} opacity={opacity} attribution={layer === "weather" ? "Zoom Earth forecast" : "RainViewer"} />}
             <MapClick onPick={setPoint}/><FlyTo point={point}/>
             <Marker position={[point.lat,point.lon]} icon={pin}><Popup>{current ? fmt(current.temperature_2m,"°C") : "Загрузка погоды"}<br/>{weatherText[current?.weather_code] || "Выбранная точка"}</Popup></Marker>
           </MapContainer>

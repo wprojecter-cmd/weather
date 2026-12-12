@@ -156,9 +156,11 @@ async function requestWeather(request, { fetchImpl = globalThis.fetch, timeoutMs
     "Request-Signature": createAnalyze2RequestSignature(request.longitude, request.latitude, now(), random)
   };
   try {
+    log({ phase: "request-start", method: "POST", target: request.url, signatureHeaderAttached: Boolean(headers["Request-Signature"]), payloadKeys: Object.keys(request.params), attemptStartedAt: new Date(startedAt).toISOString() });
     const response = await fetchImpl(request.url, {
       method: "POST", headers, body: JSON.stringify(request.params), signal: controller.signal
     });
+    log({ phase: "response-headers", upstreamStatus: response.status, upstreamStatusText: response.statusText || "", contentType: response.headers?.get?.("Content-Type") || "", durationMs: Date.now() - startedAt });
     if (response.status === 204) {
       log({ phase: "response-empty", upstreamStatus: 204, durationMs: Date.now() - startedAt });
       return undefined;

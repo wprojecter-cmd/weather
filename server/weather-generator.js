@@ -1,199 +1,250 @@
-import crypto from "node:crypto";
-import { createWeatherRequestSignature, verifyWeatherRequestSignature } from "./signature.js";
-
-const API_BASE = "https://api.open-meteo.com/v1/forecast";
-const WEATHER_MODELS = new Set([
-  "best_match", "ecmwf_ifs", "ecmwf_ifs025", "ecmwf_aifs025_single",
-  "cma_grapes_global", "bom_access_global", "ncep_gfs_seamless", "ncep_gfs_global",
-  "ncep_hrrr_conus", "ncep_nbm_conus", "ncep_nam_conus", "ncep_gfs_graphcast025",
-  "ncep_aigfs025", "ncep_hgefs025_ensemble_mean", "jma_seamless", "jma_msm", "jma_gsm",
-  "kma_seamless", "kma_ldps", "kma_gdps", "icon_seamless", "icon_global", "icon_eu", "icon_d2",
-  "cmc_gem_seamless", "cmc_gem_gdps", "cmc_gem_rdps", "cmc_gem_hrdps", "cmc_gem_hrdps_west",
-  "meteofrance_seamless", "meteofrance_arpege_world", "meteofrance_arpege_europe",
-  "meteofrance_arome_france", "meteofrance_arome_france_hd", "italia_meteo_arpae_icon_2i",
-  "metno_seamless", "metno_nordic", "knmi_seamless", "knmi_harmonie_arome_europe",
-  "knmi_harmonie_arome_netherlands", "dmi_seamless", "dmi_harmonie_arome_europe",
-  "ukmo_seamless", "ukmo_global_deterministic_10km", "ukmo_uk_deterministic_2km",
-  "meteoswiss_icon_seamless", "meteoswiss_icon_ch1", "meteoswiss_icon_ch2",
-  "geosphere_seamless", "geosphere_arome_austria", "geosphere_claef_austria"
+const API_URL = "https://api.zoom.earth/weather/";
+const CACHE_LIMIT = 10;
+const REQUEST_TIMEOUT_MS = 6000;
+const DAILY_TTL_MS = 600000;
+const LIVE_TTL_MS = 55000;
+const CONDITIONS = Object.freeze([
+  "sunShower", "rainVeryLight", "rainLight", "rainModerate", "rainHeavy",
+  "rainExtreme", "hail", "snowLight", "snowModerate", "snowHeavy",
+  "clearDay", "clearNight", "clearMostlyDay", "clearMostlyNight",
+  "cloudPartlyDay", "cloudPartlyNight", "cloudOvercast", "windStrong"
 ]);
-const signingSecret = process.env.WEATHER_REQUEST_SIGNING_SECRET ||
-  (process.env.NODE_ENV === "production" ? "" : crypto.randomBytes(32).toString("hex"));
-const CACHE_LIMIT = 500;
-const cache = new Map();
-const inflight = new Map();
+const HOURLY_FIELDS = Object.freeze([
+  "cloud", "rain", "snow", "windSpeed", "windDirection", "windGusts",
+  "temperature", "temperatureFeel", "temperatureWetBulb", "humidity",
+  "dewPoint", "pressure"
+]);
+const DAILY_LAYER_PARAMETERS = Object.freeze({
+  default: ["condition", "temperature"],
+  "wind-speed": ["windDirection", "windSpeed"],
+  "wind-gusts": ["windDirection", "windGusts"],
+  "temperature-feel": ["condition", "temperatureFeel"],
+  humidity: ["condition", "humidity"],
+  "dew-point": ["condition", "dewPoint"],
+  "temperature-wet-bulb": ["condition", "temperatureWetBulb"],
+  pressure: ["condition", "pressure"]
+});
 
-const HOURLY_FIELDS = [
-  "temperature_2m", "precipitation_probability", "precipitation",
-  "relative_humidity_2m", "cloud_cover", "pressure_msl",
-  "wind_speed_10m", "wind_direction_10m", "wind_gusts_10m",
-  "visibility", "dew_point_2m", "apparent_temperature", "weather_code"
-];
-const DAILY_FIELDS = [
-  "weather_code", "temperature_2m_max", "temperature_2m_min",
-  "apparent_temperature_max", "apparent_temperature_min", "sunrise",
-  "sunset", "precipitation_sum", "precipitation_probability_max",
-  "wind_speed_10m_max", "wind_gusts_10m_max", "uv_index_max",
-  "daylight_duration", "sunshine_duration"
-];
-const CURRENT_FIELDS = [
-  "temperature_2m", "relative_humidity_2m",
-  "apparent_temperature", "is_day", "precipitation", "rain",
-  "showers", "snowfall", "weather_code", "cloud_cover",
-  "pressure_msl", "surface_pressure", "wind_speed_10m",
-  "wind_direction_10m", "wind_gusts_10m"
-];
-
-const httpError = (message, status = 400) => Object.assign(new Error(message), { status });
+const httpError = (message, status = 502) => Object.assign(new Error(message), { status });
 
 export function normalizeCoordinates(latitude, longitude) {
   const lat = Number(latitude), lon = Number(longitude);
-  if (!Number.isFinite(lat) || lat < -90 || lat > 90) throw httpError("Invalid latitude: expected -90..90");
-  if (!Number.isFinite(lon) || lon < -180 || lon > 180) throw httpError("Invalid longitude: expected -180..180");
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90) throw httpError("Invalid latitude", 400);
+  if (!Number.isFinite(lon) || lon < -180 || lon > 180) throw httpError("Invalid longitude", 400);
   return { latitude: Math.round(lat * 1000) / 1000, longitude: Math.round(lon * 1000) / 1000 };
 }
 
+// Exact analyze-2 Request-Signature construction: DJB2 hash + timestamp/random
+// suffix, base64, and the original Yt character transform (not HMAC).
+const hex = (value, width = 2) => Number(value).toString(16).padStart(width, "0");
+function hashDjb2(value) {
+  let hash = 5381;
+  for (let i = 0; i < value.length; i++) hash = ((hash << 5) + hash + value.charCodeAt(i)) >>> 0;
+  return hash;
+}
+function transformSignature(value) {
+  return value.replace(/[a-z]/gi, character => {
+    const code = character.charCodeAt(0);
+    const index = (31 & code) - 1;
+    return String.fromCharCode(code - index + (index + 13) % 26);
+  });
+}
+export function createAnalyze2RequestSignature(longitude, latitude, timestamp = Date.now(), random = Math.random) {
+  const signaturePayload = [
+    hex(hashDjb2([longitude, latitude, timestamp].join("~")), 8),
+    hex(timestamp, 12),
+    hex((256 * random()) | 0)
+  ].join(".");
+  return transformSignature(Buffer.from(signaturePayload, "utf8").toString("base64"));
+}
+
 export function buildWeatherRequest({
-  latitude, longitude, mode = "summary", forecastDays = 7,
-  hourlyHours = 48, model = "best_match", temperatureUnit = "celsius",
-  windSpeedUnit = "kmh", precipitationUnit = "mm", timezone = "auto"
+  latitude, longitude, mode = "summary", layer = "satellite",
+  model = "icon", modelVersion, pro = false, forecastDays
 }) {
   const point = normalizeCoordinates(latitude, longitude);
-  if (!["summary", "hourly", "daily"].includes(mode)) throw httpError("mode must be summary, hourly, or daily");
-  if (!WEATHER_MODELS.has(model)) throw httpError("Unsupported weather model");
-  if (!["celsius", "fahrenheit"].includes(temperatureUnit)) throw httpError("Unsupported temperature unit");
-  if (!["kmh", "ms", "mph", "kn"].includes(windSpeedUnit)) throw httpError("Unsupported wind speed unit");
-  if (!["mm", "inch"].includes(precipitationUnit)) throw httpError("Unsupported precipitation unit");
-  const days = Math.max(1, Math.min(16, Math.trunc(Number(forecastDays) || 7)));
-  const hours = Math.max(1, Math.min(168, Math.trunc(Number(hourlyHours) || 48)));
+  const isDaily = mode === "daily";
   const params = {
-    latitude: point.latitude, longitude: point.longitude, timezone,
-    forecast_days: String(days), models: model,
-    temperature_unit: temperatureUnit, wind_speed_unit: windSpeedUnit,
-    precipitation_unit: precipitationUnit
+    longitude: point.longitude,
+    latitude: point.latitude,
+    timeZone: true
   };
-  if (mode === "summary" || mode === "hourly") {
-    params.hourly = HOURLY_FIELDS.join(",");
-    params.forecast_hours = String(hours);
+  let cacheParts;
+  if (isDaily) {
+    const parameters = DAILY_LAYER_PARAMETERS[layer] || DAILY_LAYER_PARAMETERS.default;
+    params.daily = {
+      days: parameters,
+      conditions: parameters.includes("condition") ? CONDITIONS : []
+    };
+    cacheParts = [...parameters, point.longitude, point.latitude];
+    if (pro) {
+      params.daily.total = 10;
+      cacheParts.push(10);
+    }
+  } else {
+    params.hourly = {
+      hours: HOURLY_FIELDS,
+      sunrise: true,
+      sunset: true,
+      model,
+      ...(modelVersion === undefined || modelVersion === null ? {} : { modelVersion })
+    };
+    cacheParts = [model, point.longitude, point.latitude];
   }
-  if (mode === "summary") params.current = CURRENT_FIELDS.join(",");
-  if (mode === "summary" || mode === "daily") params.daily = DAILY_FIELDS.join(",");
-  const cacheKey = [mode, model, point.latitude.toFixed(3), point.longitude.toFixed(3),
-    days, hours, temperatureUnit, windSpeedUnit, precipitationUnit, timezone].join("~");
-  return { mode, model, cacheKey, latitude: point.latitude, longitude: point.longitude,
-    params, url: `${API_BASE}?${new URLSearchParams(params)}` };
+  return {
+    mode: isDaily ? "daily" : "summary",
+    isDaily,
+    latitude: point.latitude,
+    longitude: point.longitude,
+    params,
+    cacheKey: cacheParts.join("~"),
+    url: API_URL,
+    method: "POST"
+  };
 }
 
-export function isWeatherCacheFresh(entry, mode, now = Date.now()) {
+function timezoneOffset(date, timeZone) {
+  if (!timeZone) return date.getTimezoneOffset() * 60000;
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+    }).formatToParts(date);
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    const asUtc = Date.UTC(Number(values.year), Number(values.month) - 1, Number(values.day),
+      Number(values.hour), Number(values.minute), Number(values.second));
+    return asUtc - date.getTime();
+  } catch { return 0; }
+}
+export function isWeatherCacheFresh(entry, isDaily, now = Date.now()) {
   if (!entry?.metadata?.responseTime) return false;
-  return now - entry.metadata.responseTime <= (mode === "daily" ? 600000 : 55000);
+  const local = new Date(now - timezoneOffset(new Date(now), entry.metadata.timeZone));
+  const minuteOfDay = 60 * local.getUTCHours() + local.getUTCMinutes();
+  const ttl = isDaily && !(minuteOfDay <= 15 || minuteOfDay >= 1425) ? DAILY_TTL_MS : LIVE_TTL_MS;
+  return entry.metadata.responseTime > now - ttl;
 }
-function readFreshCache(request) {
-  const entry = cache.get(request.cacheKey);
-  if (!entry || !isWeatherCacheFresh(entry, request.mode)) return null;
-  cache.delete(request.cacheKey); cache.set(request.cacheKey, entry); return entry;
-}
-function writeCache(key, entry) {
-  cache.delete(key); cache.set(key, entry);
-  while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
-}
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function fetchWithRetry(url, { attempts = 3, timeoutMs = 12000 } = {}) {
-  let lastError;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+class LruMap extends Map {
+  constructor(limit) { super(); this.limit = limit; }
+  get(key) {
+    if (!super.has(key)) return undefined;
+    const value = super.get(key);
+    super.delete(key);
+    super.set(key, value);
+    return value;
+  }
+  set(key, value) {
+    if (super.has(key)) super.delete(key);
+    else if (this.size >= this.limit) super.delete(super.keys().next().value);
+    super.set(key, value);
+    return this;
+  }
+}
+
+async function requestWeather(request, { fetchImpl = globalThis.fetch, timeoutMs = REQUEST_TIMEOUT_MS, now = Date.now, random = Math.random } = {}) {
+  if (typeof fetchImpl !== "function") throw new Error("fetch is not available");
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const headers = {
+    "Content-Type": "application/json",
+    "Request-Signature": createAnalyze2RequestSignature(request.longitude, request.latitude, now(), random)
+  };
+  try {
+    const response = await fetchImpl(request.url, {
+      method: "POST", headers, body: JSON.stringify(request.params), signal: controller.signal
+    });
+    if (response.status === 204) return undefined;
+    const contentType = response.headers?.get?.("Content-Type") || "";
+    let data;
+    if (contentType.includes("json")) data = await response.json();
+    else {
+      const body = await response.text();
+      if (!response.ok) throw httpError(body || response.statusText || "Weather API request failed", response.status);
+      throw httpError("Weather API returned a non-JSON response", response.status);
+    }
+    if (!response.ok) throw httpError(data?.error || data || response.statusText || "Weather API request failed", response.status);
+    if (data && typeof data === "object" && data.error) throw httpError(data.error, response.status);
+    if (data && (data.metadata == null || (request.isDaily ? data.daily == null : data.hourly == null))) {
+      throw httpError("Weather API response is missing required fields", 502);
+    }
+    return data;
+  } catch (error) {
+    if (controller.signal.aborted) throw httpError("Timeout", 408);
+    if (error?.status) throw error;
+    throw httpError(error?.message || "Network error", 502);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export function createWeatherGenerator() {
+  const cache = new LruMap(CACHE_LIMIT);
+  const inflight = new Map();
+  const getFresh = request => {
+    const entry = cache.get(request.cacheKey);
+    return entry && isWeatherCacheFresh(entry, request.isDaily) ? entry : null;
+  };
+  const save = (key, entry) => {
+    entry.metadata.responseTime = Date.now();
+    cache.set(key, entry);
+  };
+  const load = async (request, options = {}, attempt = 1) => {
     try {
-      const response = await fetch(url, { headers: { "User-Agent": "WeatherAtlas/1.3" }, signal: controller.signal });
-      if (!response.ok) {
-        const error = new Error(`Weather provider returned HTTP ${response.status}`);
-        error.retryable = response.status === 429 || response.status >= 500;
-        throw error;
+      const data = await requestWeather(request, options);
+      if (!data || !data.metadata || (request.isDaily ? !data.daily : !data.hourly)) {
+        throw httpError("Invalid weather API response", 502);
       }
-      return await response.json();
+      const entry = { ...data, metadata: { ...data.metadata } };
+      save(request.cacheKey, entry);
+      return entry;
     } catch (error) {
-      lastError = controller.signal.aborted ? Object.assign(new Error("Weather provider request timed out"), { retryable: true }) : error;
-      if (!(lastError.retryable || lastError instanceof TypeError) || attempt === attempts) break;
-      await sleep(400 * attempt);
-    } finally { clearTimeout(timeout); }
-  }
-  throw lastError || new Error("Weather provider request failed");
-}
-function validateResponse(data, mode) {
-  if (!data || typeof data !== "object" || !data.timezone) throw new Error("Weather provider response failed metadata validation");
-  if ((mode === "hourly" || mode === "summary") && !data.hourly) throw new Error("Weather response is missing hourly data");
-  if ((mode === "daily" || mode === "summary") && !data.daily) throw new Error("Weather response is missing daily data");
-  if (mode === "summary" && !data.current) throw new Error("Weather response is missing current data");
-}
-
-// Server-internal signing: records and verifies the exact normalized request before upstream fetch.
-async function loadWeatherRequest(request, options = {}) {
-  if (!signingSecret || Buffer.byteLength(signingSecret, "utf8") < 32) {
-    throw new Error("WEATHER_REQUEST_SIGNING_SECRET (minimum 32 characters) is required in production.");
-  }
-  const signedPayload = { method: "GET", path: "/api/weather", mode: request.mode,
-    model: request.model, coordinates: { latitude: request.latitude, longitude: request.longitude },
-    params: request.params, cacheKey: request.cacheKey };
-  const signed = createWeatherRequestSignature(signedPayload, signingSecret);
-  const signatureValid = verifyWeatherRequestSignature({ payload: signedPayload,
-    timestamp: signed.timestamp, nonce: signed.nonce, signature: signed.signature,
-    secret: signingSecret, consumeNonce: true });
-  if (!signatureValid) throw new Error("Weather Atlas internal request signature verification failed");
-  const data = await fetchWithRetry(request.url, options);
-  validateResponse(data, request.mode);
-  const entry = { data, metadata: { responseTime: Date.now(), timezone: data.timezone,
-    mode: request.mode, model: request.model, latitude: request.latitude,
-    longitude: request.longitude, requestSignature: {
-      algorithm: signed.algorithm, version: signed.version, timestamp: signed.timestamp,
-      nonce: signed.nonce, signature: signed.signature
-    } } };
-  writeCache(request.cacheKey, entry);
-  return entry;
-}
-function serializeEntry(entry, request, cacheStatus, options = {}) {
-  return { ...entry.data, generator: {
-    mode: request.mode, model: request.model, cacheKey: request.cacheKey,
-    cache: cacheStatus, responseTime: entry.metadata.responseTime,
-    ageMs: Date.now() - entry.metadata.responseTime, timezone: entry.metadata.timezone,
-    normalizedCoordinates: { latitude: request.latitude, longitude: request.longitude },
-    params: request.params, requestSignature: entry.metadata.requestSignature,
-    retryPolicy: { maxAttempts: options.attempts || 3, backoffMs: [400, 800], timeoutMs: options.timeoutMs || 12000 }
-  } };
-}
-
-export function prefetchWeather(input, options = {}) {
-  const request = buildWeatherRequest(input);
-  if (readFreshCache(request)) return Promise.resolve({ skipped: true, reason: "fresh-cache", cacheKey: request.cacheKey });
-  if (inflight.has(request.cacheKey)) return Promise.resolve({ skipped: true, reason: "already-in-flight", cacheKey: request.cacheKey });
-  const task = loadWeatherRequest(request, options).finally(() => {
-    if (inflight.get(request.cacheKey) === task) inflight.delete(request.cacheKey);
-  });
-  inflight.set(request.cacheKey, task);
-  return task.then(() => ({ prefetched: true, cacheKey: request.cacheKey, mode: request.mode }))
-    .catch(error => ({ prefetched: false, cacheKey: request.cacheKey, error: error.message }));
-}
-export async function generateWeather(input, options = {}) {
-  const request = buildWeatherRequest(input);
-  const cached = readFreshCache(request);
-  if (cached) return serializeEntry(cached, request, "HIT", options);
-  let task = inflight.get(request.cacheKey);
-  const shared = Boolean(task);
-  if (!task) {
-    task = loadWeatherRequest(request, options).catch(error => {
+      if (attempt < 3 && !/^(Invalid|Missing|Bad)/.test(error?.message || "")) {
+        await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
+        return load(request, options, attempt + 1);
+      }
       const stale = cache.get(request.cacheKey);
-      if (stale) return { ...stale, stale: true, staleError: error.message };
+      if (stale) return stale;
       throw error;
-    }).finally(() => {
+    }
+  };
+  const generateWeather = async (input, options = {}) => {
+    const request = buildWeatherRequest(input);
+    const cached = getFresh(request);
+    if (cached) return { ...cached, generator: { cache: "HIT", cacheKey: request.cacheKey } };
+    let task = inflight.get(request.cacheKey);
+    const shared = Boolean(task);
+    if (!task) {
+      task = load(request, options).finally(() => {
+        if (inflight.get(request.cacheKey) === task) inflight.delete(request.cacheKey);
+      });
+      inflight.set(request.cacheKey, task);
+    }
+    const entry = await task;
+    return {
+      ...entry,
+      generator: { cache: shared ? "INFLIGHT_SHARED" : "MISS", cacheKey: request.cacheKey }
+    };
+  };
+  const prefetchWeather = async (input, options = {}) => {
+    const request = buildWeatherRequest({ ...input, mode: "daily" });
+    if (getFresh(request)) return { skipped: true, reason: "fresh-cache", cacheKey: request.cacheKey };
+    if (inflight.has(request.cacheKey)) return { skipped: true, reason: "already-in-flight", cacheKey: request.cacheKey };
+    const task = load(request, options).finally(() => {
       if (inflight.get(request.cacheKey) === task) inflight.delete(request.cacheKey);
     });
     inflight.set(request.cacheKey, task);
-  }
-  const entry = await task;
-  const status = entry.stale ? "STALE_FALLBACK" : shared ? "INFLIGHT_SHARED" : "MISS";
-  const result = serializeEntry(entry, request, status, options);
-  if (entry.stale) result.generator.staleError = entry.staleError;
-  return result;
+    try {
+      await task;
+      return { prefetched: true, cacheKey: request.cacheKey, mode: "daily" };
+    } catch (error) {
+      return { prefetched: false, cacheKey: request.cacheKey, error: error.message };
+    }
+  };
+  return { generateWeather, prefetchWeather, clearWeatherCache: () => cache.clear(), cache, inflight };
 }
-export function clearWeatherCache() { cache.clear(); }
-export const weatherGeneratorInternals = { cache, inflight, WEATHER_MODELS };
+
+const defaultGenerator = createWeatherGenerator();
+export const generateWeather = (input, options) => defaultGenerator.generateWeather(input, options);
+export const prefetchWeather = (input, options) => defaultGenerator.prefetchWeather(input, options);
+export const clearWeatherCache = () => defaultGenerator.clearWeatherCache();
+export const weatherGeneratorInternals = { cache: defaultGenerator.cache, inflight: defaultGenerator.inflight, API_URL, CONDITIONS, HOURLY_FIELDS };

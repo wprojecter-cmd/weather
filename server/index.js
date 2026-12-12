@@ -47,7 +47,20 @@ let geocolorTimesCache = { data: null, expiresAt: 0 };
 app.get("/api/satellite/geocolor/times", async (_req, res) => {
   try {
     if (!geocolorTimesCache.data || Date.now() >= geocolorTimesCache.expiresAt) {
-      const data = await fetchJson("https://tiles.zoom.earth/data/times/geocolor.json");
+      const upstream = await fetch("https://tiles.zoom.earth/data/times/geocolor.json", {
+        headers: {
+          "Accept": "application/json, text/plain, */*",
+          "Origin": "https://zoom.earth",
+          "Referer": "https://zoom.earth/",
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+        },
+        signal: AbortSignal.timeout(15000)
+      });
+      if (!upstream.ok) {
+        const detail = (await upstream.text()).slice(0, 300);
+        throw new Error(`Zoom Earth metadata HTTP ${upstream.status}: ${detail || upstream.statusText}`);
+      }
+      const data = await upstream.json();
       if (!data || typeof data !== "object" || Array.isArray(data)) {
         throw new Error("Zoom Earth returned invalid GeoColor metadata");
       }

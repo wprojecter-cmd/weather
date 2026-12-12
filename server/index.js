@@ -61,21 +61,24 @@ app.post("/api/weather/preview", (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-app.get("/api/weather", async (req, res, next) => {
+const handleWeatherRequest = async (req, res, next) => {
   try {
+    const input = req.method === "POST" ? (req.body || {}) : (req.query || {});
     const data = await generateWeather({
-      latitude: numberParam(req.query.lat, -90, 90, "latitude"),
-      longitude: numberParam(req.query.lon, -180, 180, "longitude"),
-      mode: String(req.query.mode || "summary"),
-      layer: String(req.query.layer || "satellite"),
-      model: String(req.query.model || "icon"),
-      modelVersion: req.query.modelVersion || process.env.WEATHER_MODEL_VERSION || undefined,
-      pro: String(req.query.pro || "false") === "true"
+      latitude: numberParam(input.latitude ?? input.lat, -90, 90, "latitude"),
+      longitude: numberParam(input.longitude ?? input.lon, -180, 180, "longitude"),
+      mode: String(input.mode || "summary"),
+      layer: String(input.layer || "temperature"),
+      model: String(input.model || "icon"),
+      modelVersion: input.modelVersion || process.env.WEATHER_MODEL_VERSION || undefined,
+      pro: String(input.pro || "false") === "true"
     });
     res.set("Cache-Control", "no-store");
     res.json(data);
   } catch (error) { next(error); }
-});
+};
+app.get("/api/weather", handleWeatherRequest);
+app.post("/api/weather", handleWeatherRequest);
 
 app.get("/api/geocode", async (req, res, next) => {
   try {

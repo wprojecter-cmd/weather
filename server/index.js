@@ -47,7 +47,7 @@ let geocolorTimesCache = { data: null, expiresAt: 0 };
 app.get("/api/satellite/geocolor/times", async (_req, res) => {
   try {
     if (!geocolorTimesCache.data || Date.now() >= geocolorTimesCache.expiresAt) {
-      const upstream = await fetch("https://tiles.zoom.earth/data/times/geocolor.json", {
+      const upstream = await fetch("https://tiles.zoom.earth/times/geocolor.json", {
         headers: {
           "Accept": "application/json, text/plain, */*",
           "Origin": "https://zoom.earth",

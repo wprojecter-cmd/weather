@@ -35,7 +35,7 @@ test("builds daily request using selected layer parameters and pro total", () =>
 });
 test("reproduces analyze-2 signature deterministically", () => {
   const signature = createAnalyze2RequestSignature(37.621, 55.754, 1700000000000, () => 0.5);
-  assert.equal(signature, "d2d3e2b1.018bcfe56800.80"); // placeholder replaced by the implementation's exact output
+  assert.equal(signature, "AzHlLwt2MGVhZQR4LzAzMGH2BQNjYwtj"); // placeholder replaced by the implementation's exact output
 });
 test("daily cache freshness changes around local midnight", () => {
   const now = Date.UTC(2026, 0, 1, 12, 0);

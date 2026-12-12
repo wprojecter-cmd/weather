@@ -179,11 +179,15 @@ async function requestWeather(request, { fetchImpl = globalThis.fetch, timeoutMs
       const error = httpError(typeof data?.error === "string" ? data.error : "Weather API returned HTTP " + response.status, response.status);
       error.providerBody = JSON.stringify(data).slice(0, 4000);
       error.providerStatusText = response.statusText || "";
+      error.providerStatus = response.status;
+      log({ phase: "response-error", upstreamStatus: response.status, bodyPreview: error.providerBody.slice(0, 500), durationMs: Date.now() - startedAt });
       throw error;
     }
     if (data && typeof data === "object" && data.error) {
       const error = httpError(String(data.error), response.status);
       error.providerBody = JSON.stringify(data).slice(0, 4000);
+      error.providerStatus = response.status;
+      log({ phase: "provider-error", upstreamStatus: response.status, bodyPreview: error.providerBody.slice(0, 500), durationMs: Date.now() - startedAt });
       throw error;
     }
     if (data && (data.metadata == null || (request.isDaily ? data.daily == null : data.hourly == null))) {
@@ -195,8 +199,12 @@ async function requestWeather(request, { fetchImpl = globalThis.fetch, timeoutMs
     log({ phase: "response-success", upstreamStatus: response.status, responseKeys: Object.keys(data || {}), metadataKeys: Object.keys(data?.metadata || {}), hourlyKeys: Object.keys(data?.hourly || {}), dailyKeys: Object.keys(data?.daily || {}), durationMs: Date.now() - startedAt });
     return { data, upstreamStatus: response.status, upstreamStatusText: response.statusText || "OK" };
   } catch (error) {
-    if (controller.signal.aborted) throw httpError("Timeout", 408);
+    if (controller.signal.aborted) {
+      log({ phase: "timeout", durationMs: Date.now() - startedAt, error: "Timeout" });
+      throw httpError("Timeout", 408);
+    }
     if (error?.status) throw error;
+    log({ phase: "network-error", durationMs: Date.now() - startedAt, error: error?.message || "Network error" });
     throw httpError(error?.message || "Network error", 502);
   } finally {
     clearTimeout(timeout);

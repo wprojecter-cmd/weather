@@ -34,6 +34,62 @@ function FlyTo({ point }) {
   return null;
 }
 
+
+function GeoColorLayer({ opacity = 1, onStatus }) {
+  const map = useMap();
+  useEffect(() => {
+    let disposed = false, grid = null, refreshTimer = null;
+    let timesBySource = {};
+    const metadataUrl = "https://tiles.zoom.earth/data/times/geocolor.json";
+    const normalizeLon = lon => ((lon + 180) % 360 + 360) % 360 - 180;
+    const sourceForLongitude = (rawLon, available) => {
+      const lon = normalizeLon(rawLon), has = id => Array.isArray(available[id]) && available[id].length > 0;
+      if (lon < -132.1875) return has("goes-west") ? "goes-west" : "goes-east";
+      if (lon < -25.3125) return has("goes-east") ? "goes-east" : "goes-west";
+      if (lon < 36.5625) return has("mtg-zero") ? "mtg-zero" : "msg-zero";
+      if (lon < 87.1875) return has("msg-iodc") ? "msg-iodc" : "msg-zero";
+      if (lon < 150 && has("geo-kompsat")) return "geo-kompsat";
+      return has("himawari") ? "himawari" : "geo-kompsat";
+    };
+    const closestTime = (list, now) => {
+      if (!Array.isArray(list) || !list.length) return null;
+      let best = list[0], distance = Infinity;
+      for (const value of list) { const delta = Math.abs(value * 1000 - now); if (delta < distance) { distance = delta; best = value; } }
+      return new Date(best * 1000);
+    };
+    const datePath = date => { const iso = date.toISOString(); return iso.slice(0, 10) + "/" + iso.slice(11, 13) + iso.slice(14, 16); };
+    const report = (source, date) => { if (!disposed && onStatus) onStatus({ source, date, metadataReady: true }); };
+    const install = () => {
+      if (disposed || !Object.keys(timesBySource).length) return;
+      if (grid) map.removeLayer(grid);
+      const SatelliteGrid = L.GridLayer.extend({
+        createTile(coords, done) {
+          const tile = document.createElement("img");
+          tile.alt = ""; tile.setAttribute("role", "presentation"); tile.decoding = "async";
+          const n = Math.pow(2, coords.z), wrappedX = ((coords.x % n) + n) % n;
+          const center = map.unproject([wrappedX * 256 + 128, coords.y * 256 + 128], coords.z);
+          const source = sourceForLongitude(center.lng, timesBySource), date = closestTime(timesBySource[source], Date.now());
+          if (!date) { done(new Error("Нет доступного снимка для сектора " + source), tile); return tile; }
+          tile.onload = () => done(null, tile);
+          tile.onerror = () => done(new Error("Не удалось загрузить GeoColor: " + source), tile);
+          tile.src = "https://tiles.zoom.earth/geocolor/" + source + "/" + datePath(date) + "/" + coords.z + "/" + coords.y + "/" + wrappedX + ".jpg";
+          report(source, date);
+          return tile;
+        }
+      });
+      grid = new SatelliteGrid({ tileSize: 256, opacity, maxZoom: 8, minZoom: 0, noWrap: false, updateWhenIdle: true });
+      grid.addTo(map);
+    };
+    const loadMetadata = () => fetch(metadataUrl, { cache: "no-cache" })
+      .then(response => { if (!response.ok) throw new Error("GeoColor metadata HTTP " + response.status); return response.json(); })
+      .then(data => { if (disposed) return; timesBySource = data && typeof data === "object" ? data : {}; if (!Object.keys(timesBySource).length) throw new Error("Пустой список спутниковых снимков Zoom Earth"); install(); });
+    loadMetadata().catch(error => { if (!disposed && onStatus) onStatus({ error: error.message, metadataReady: false }); });
+    refreshTimer = setInterval(() => loadMetadata().catch(error => { if (!disposed && onStatus) onStatus({ error: error.message, metadataReady: false }); }), 60000);
+    return () => { disposed = true; if (refreshTimer) clearInterval(refreshTimer); if (grid) map.removeLayer(grid); };
+  }, [map, opacity, onStatus]);
+  return null;
+}
+
 export default function App() {
   const [point, setPoint] = useState(initial);
   const [weather, setWeather] = useState(null);
@@ -48,6 +104,7 @@ export default function App() {
   const [places, setPlaces] = useState([]);
   const [layer, setLayer] = useState("weather");
   const [baseMap, setBaseMap] = useState("dark");
+  const [satelliteStatus, setSatelliteStatus] = useState(null);
   const [weatherLayer, setWeatherLayer] = useState("temperature");
   const [opacity, setOpacity] = useState(0.72);
   const [tab, setTab] = useState("map");
@@ -212,7 +269,7 @@ export default function App() {
           <MapContainer center={[point.lat,point.lon]} zoom={5} zoomControl={true} worldCopyJump>
             {baseMap === "dark" && <TileLayer key="base-dark" attribution='&copy; <a href="https://carto.com/">CARTO</a>' url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"/>}
             {baseMap === "street" && <TileLayer key="base-street" attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/>}
-            {baseMap === "satellite" && <TileLayer key="base-satellite" attribution='Imagery &copy; Esri, Maxar, Earthstar Geographics, and the GIS User Community' url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"/>}
+            {baseMap === "satellite" && <GeoColorLayer key="base-geocolor" opacity={1} onStatus={setSatelliteStatus}/>}
             {selectedLayer && <TileLayer key={selectedLayer} url={selectedLayer} opacity={layer === "weather" ? tileOpacity : opacity} attribution={layer === "weather" ? "Zoom Earth forecast" : "RainViewer"} eventHandlers={layer === "weather" ? tileEventHandlers : undefined} />}
             <MapClick onPick={setPoint}/><FlyTo point={point}/>
             <Marker position={[point.lat,point.lon]} icon={pin}><Popup>{current ? fmt(current.temperature_2m,"°C") : "Загрузка погоды"}<br/>{weatherText[current?.weather_code] || "Выбранная точка"}</Popup></Marker>
@@ -220,8 +277,9 @@ export default function App() {
           <div className="map-hint">Нажмите на любую точку карты · координаты и погода обновятся</div>
           {layer==="weather" && <div className="tile-status">{tileInfo ? `ZOOM EARTH · ${tileInfo.model.toUpperCase()} · ${WEATHER_LAYERS.find(x=>x.id===tileInfo.layer)?.label || tileInfo.layer} · ${new Date(tileInfo.validTime).toLocaleString("ru-RU")} · тайлы: ${tileStats.loaded} · ошибки: ${tileStats.errors}${tileStats.lastError ? " · " + tileStats.lastError : ""}` : tileError || "Получение метаданных погодных тайлов…"}</div>}
           {layer==="weather" && <div className="opacity-control"><label>ПРОЗРАЧНОСТЬ ПРОГНОЗА <b>{Math.round(tileOpacity*100)}%</b></label><input type="range" min="0.1" max="1" step="0.05" value={tileOpacity} onChange={e=>setTileOpacity(Number(e.target.value))}/></div>}
+          {baseMap==="satellite" && <div className="tile-status">{satelliteStatus?.error ? "GeoColor: " + satelliteStatus.error : satelliteStatus?.date ? "ZOOM EARTH GEOCOLOR · " + satelliteStatus.source + " · снимок " + satelliteStatus.date.toLocaleString("ru-RU", { timeZone: "UTC" }) + " UTC" : "Получение списка актуальных спутниковых снимков Zoom Earth…"}</div>}
           {layer==="radar" && <div className="opacity-control"><label>ПРОЗРАЧНОСТЬ РАДАРА <b>{Math.round(opacity*100)}%</b></label><input type="range" min="0.1" max="1" step="0.05" value={opacity} onChange={e=>setOpacity(Number(e.target.value))}/></div>}
-          <div className="map-attribution">ZOOM EARTH DATA · WEATHER TILES</div>
+          <div className="map-attribution">ZOOM EARTH GEOCOLOR · WEATHER TILES</div>
         </div>
         <div className="hourly-strip"><div className="section-heading"><span>ПОЧАСОВОЙ ПРОГНОЗ</span><span>ЛОКАЛЬНОЕ ВРЕМЯ</span></div><div className="hours">{Array.isArray(hourly?.hours) ? hourly.hours.slice(0,12).map((row,i)=><div className="hour" key={row.date || i}><small>{row.date ? new Date(row.date).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"}) : `+${i} ч`}</small><b>{fmt(row.temperature,"°")}</b><span>☁ {fmt(row.cloud,"%")}</span></div>) : <p className="muted">Загрузка почасового прогноза…</p>}</div></div>
         <div className="hourly-strip request-log">
@@ -230,7 +288,7 @@ export default function App() {
         </div>
       </section>
     </section> : <Diagnostics payload={diagPayload} setPayload={setDiagPayload} result={diagResult} error={diagError} busy={diagBusy} run={runDiagnostic} verify={()=>{}} verification={null} verifyBusy={false}/>}
-    <footer><span>WEATHER ATLAS <b>•</b> GLOBAL WEATHER INTELLIGENCE</span><span>Данные: Zoom Earth · Карта: CARTO / OpenStreetMap · Радар: RainViewer</span></footer>
+    <footer><span>WEATHER ATLAS <b>•</b> GLOBAL WEATHER INTELLIGENCE</span><span>Данные: Zoom Earth · Спутник: Zoom Earth GeoColor · Карта: CARTO / OpenStreetMap · Радар: RainViewer</span></footer>
   </main>;
 }
 

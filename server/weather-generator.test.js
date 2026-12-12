@@ -50,3 +50,13 @@ test("shares concurrent identical requests and caches the response", async () =>
     clearWeatherCache();
   }
 });
+
+import { isWeatherCacheFresh } from "./weather-generator.js";
+
+test("daily cache has a longer freshness window than live weather", () => {
+  const now = 1_000_000;
+  const entry = { metadata: { responseTime: now - 60_000 } };
+  assert.equal(isWeatherCacheFresh(entry, "summary", now), false);
+  assert.equal(isWeatherCacheFresh(entry, "hourly", now), false);
+  assert.equal(isWeatherCacheFresh(entry, "daily", now), true);
+});

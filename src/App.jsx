@@ -47,11 +47,14 @@ export default function App() {
     try {
       const r = await fetch("/api/weather", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ latitude: p.lat, longitude: p.lon, mode: "summary", layer: weatherLayer, model: "icon" }) });
       const data = await r.json();
-      if (!r.ok) throw new Error(data.error || "Не удалось загрузить погоду");
+      if (!r.ok) {
+        const details = data.upstream?.body ? " · Ответ провайдера: " + data.upstream.body : "";
+        throw new Error((data.error || "Не удалось загрузить погоду") + (data.upstream?.status ? " (HTTP " + data.upstream.status + ")" : "") + details);
+      }
       setWeather(data);
     } catch (e) { setError(e.message); setWeather(null); }
     finally { setBusy(false); }
-  }, []);
+  }, [weatherLayer]);
   useEffect(() => { loadWeather(point); }, [point, loadWeather]);
 
   const search = async (e) => {
@@ -174,7 +177,7 @@ function Diagnostics({payload,setPayload,result,error,busy,run,verify,verificati
     <p className="muted diag-intro">Предпросмотр реальной структуры JSON-запроса Zoom Earth. Подпись формируется сервером только при отправке прогноза; предпросмотр не вызывает внешний API.</p>
     <div className="diag-grid">
       <div className="diag-panel"><div className="section-heading"><span>01 / TEST PAYLOAD</span><span>JSON</span></div><textarea spellCheck="false" value={payload} onChange={e=>setPayload(e.target.value)}/><button className="primary-btn" onClick={run} disabled={busy}>{busy ? "ГЕНЕРАЦИЯ…" : "ПОКАЗАТЬ СТРУКТУРУ ЗАПРОСА →"}</button>{error && <div className="error">{error}</div>}</div>
-      <div className="diag-panel"><div className="section-heading"><span>02 / REQUEST PREVIEW</span><span>SIMULATION</span></div>{result ? <><div className="diag-kv"><small>METHOD</small><b>{result.method}</b></div><div className="diag-kv"><small>ALGORITHM</small><b>ZOOM EARTH REQUEST PREVIEW</b></div><div className="diag-kv"><small>TARGET</small><b>{result.target}</b></div><div className="diag-kv"><small>NETWORK</small><b className="safe">PREVIEW ONLY</b></div><div className="diag-kv vertical"><small>HEADERS</small><code>{JSON.stringify({ "Content-Type":"application/json", [result.signatureHeader || "Request-Signature"]:"generated at send time" },null,2)}</code></div><div className="diag-kv vertical"><small>PAYLOAD</small><code>{JSON.stringify(result.payload,null,2)}</code></div><div className="diag-kv"><small>ОЖИДАЕМЫЕ ПОЛЯ</small><b>{(result.expectedResponse || []).join(" + ")}</b></div><div className="diag-kv"><small>ЗАГОЛОВОК ПОДПИСИ</small><b>{result.signatureHeader}</b></div>{verification && <div className={verification.valid ? "notice verify-ok" : "notice verify-fail"}><b>{verification.valid ? "ПОДПИСЬ ПОДТВЕРЖДЕНА" : "ПОДПИСЬ НЕ ПРОШЛА ПРОВЕРКУ"}</b><br/>{verification.note}<br/>Алгоритм: {verification.algorithm} · Сеть: не использовалась</div>}<div className="notice">{result.note}</div></> : <div className="empty-result">Результат диагностики появится здесь после запуска.</div>}</div>
+      <div className="diag-panel"><div className="section-heading"><span>02 / REQUEST PREVIEW</span><span>SIMULATION</span></div>{result ? <><div className="diag-kv"><small>METHOD</small><b>{result.method}</b></div><div className="diag-kv"><small>ALGORITHM</small><b>ZOOM EARTH REQUEST PREVIEW</b></div><div className="diag-kv"><small>TARGET</small><b>{result.target}</b></div><div className="diag-kv"><small>NETWORK</small><b className="safe">PREVIEW ONLY</b></div><div className="diag-kv vertical"><small>ПОДПИСЬ</small><code>{JSON.stringify({ header: result.signature?.header || "Request-Signature", generated: result.signature?.generated ?? "server-side", value: result.signature?.value ?? "not exposed" },null,2)}</code></div><div className="diag-kv vertical"><small>HEADERS (PREVIEW)</small><code>{JSON.stringify({ "Content-Type":"application/json", "Request-Signature":"generated at send time; not exposed" },null,2)}</code></div><div className="diag-kv vertical"><small>PAYLOAD</small><code>{JSON.stringify(result.payload,null,2)}</code></div><div className="diag-kv"><small>ОЖИДАЕМЫЕ ПОЛЯ</small><b>{(result.expectedResponse || []).join(" + ")}</b></div><div className="diag-kv"><small>ЗАГОЛОВОК ПОДПИСИ</small><b>{result.signature?.header || "Request-Signature"}</b></div>{verification && <div className={verification.valid ? "notice verify-ok" : "notice verify-fail"}><b>{verification.valid ? "ПОДПИСЬ ПОДТВЕРЖДЕНА" : "ПОДПИСЬ НЕ ПРОШЛА ПРОВЕРКУ"}</b><br/>{verification.note}<br/>Алгоритм: {verification.algorithm} · Сеть: не использовалась</div>}<div className="notice">{result.note}</div></> : <div className="empty-result">Результат диагностики появится здесь после запуска.</div>}</div>
     </div>
     <div className="notice wide-notice"><b>Preview.</b> Здесь показаны метод, endpoint, тело запроса и ожидаемые поля ответа. Внешний запрос выполняется только при выборе точки на карте.</div>
   </section>;

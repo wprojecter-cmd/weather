@@ -103,7 +103,7 @@ app.get("/api/radar/times", async (_req, res) => {
 app.get("/api/radar/reflectivity/:date/:time/:hash/:z/:x/:y.webp", async (req, res) => {
   try {
     const { date, time, hash } = req.params;
-    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date) || !/^\\d{4}$/.test(time) || !/^[a-f0-9]{8}$/i.test(hash)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{4}$/.test(time) || !/^[a-f0-9]{8}$/i.test(hash)) {
       return res.status(400).json({ error: "Invalid Zoom Earth radar frame" });
     }
     const z = numberParam(req.params.z, 0, 8, "zoom");

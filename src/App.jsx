@@ -34,6 +34,68 @@ function FlyTo({ point }) {
   return null;
 }
 
+function StormsLayer({ visible, onStatus }) {
+  const map = useMap();
+  useEffect(() => {
+    if (!visible) return;
+    let disposed = false;
+    let group = L.layerGroup().addTo(map);
+    const esc = value => String(value ?? "—").replace(/[&<>"']/g, ch => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[ch]));
+    const coords = value => Array.isArray(value) && value.length >= 2 &&
+      Number.isFinite(Number(value[0])) && Number.isFinite(Number(value[1]))
+      ? [Number(value[1]), Number(value[0])] : null;
+    const render = payload => {
+      const storms = Array.isArray(payload) ? payload : Array.isArray(payload?.storms) ? payload.storms :
+        Array.isArray(payload?.data) ? payload.data : payload && Array.isArray(payload.track) ? [payload] : [];
+      for (const storm of storms) {
+        if (!storm || !Array.isArray(storm.track)) continue;
+        const cone = Array.isArray(storm.cone) ? storm.cone.map(coords).filter(Boolean) : [];
+        if (cone.length >= 3) L.polygon(cone, {
+          color: "#f59e0b", weight: 1.5, opacity: 0.85,
+          fillColor: "#f59e0b", fillOpacity: 0.13, dashArray: "5 5"
+        }).bindPopup("<b>" + esc(storm.title || storm.name) + " — прогнозная область</b>").addTo(group);
+        const track = storm.track.filter(p => coords(p.coordinates));
+        for (let i = 1; i < track.length; i++) {
+          const point = track[i], previous = track[i - 1];
+          const spline = Array.isArray(point.spline) ? point.spline.map(coords).filter(Boolean) : [];
+          const segment = spline.length >= 2 ? spline : [coords(previous.coordinates), coords(point.coordinates)].filter(Boolean);
+          if (segment.length >= 2) L.polyline(segment, {
+            color: point.forecast ? "#fbbf24" : "#38bdf8",
+            weight: 3, opacity: 0.95, dashArray: point.forecast ? "7 7" : null
+          }).addTo(group);
+        }
+        track.forEach(point => {
+          const position = coords(point.coordinates);
+          if (!position) return;
+          const popup = "<b>" + esc(storm.title || storm.name) + "</b><br/>" +
+            esc(point.description || point.code) + "<br/>" +
+            "Время: " + esc(new Date(point.date).toLocaleString("ru-RU", { timeZone: "UTC" }) + " UTC") + "<br/>" +
+            "Ветер: " + esc(point.wind) + " узлов<br/>" +
+            "Давление: " + esc(point.pressure == null ? "—" : point.pressure + " гПа") +
+            "<br/>" + (point.forecast ? "Прогноз" : "Наблюдение");
+          L.circleMarker(position, {
+            radius: point.forecast ? 4 : 5,
+            color: point.forecast ? "#fbbf24" : "#e0f2fe",
+            weight: 2, fillColor: point.forecast ? "#f59e0b" : "#0284c7", fillOpacity: 0.95
+          }).bindPopup(popup).addTo(group);
+        });
+      }
+      if (!storms.length && onStatus) onStatus({ count: 0, message: "Активных штормов не найдено" });
+      else if (onStatus) onStatus({ count: storms.length, names: storms.map(x => x.title || x.name).filter(Boolean) });
+    };
+    fetch("/api/storms", { cache: "no-store" })
+      .then(async response => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Zoom Earth storms HTTP " + response.status);
+        return data;
+      })
+      .then(data => { if (!disposed) render(data); })
+      .catch(error => { if (!disposed && onStatus) onStatus({ error: error.message }); });
+    return () => { disposed = true; map.removeLayer(group); };
+  }, [map, visible, onStatus]);
+  return null;
+}
+
 
 function GeoColorLayer({ opacity = 1, onStatus }) {
   const map = useMap();
@@ -194,6 +256,8 @@ export default function App() {
   const [layer, setLayer] = useState("weather");
   const [baseMap, setBaseMap] = useState("dark");
   const [satelliteStatus, setSatelliteStatus] = useState(null);
+  const [stormsVisible, setStormsVisible] = useState(false);
+  const [stormStatus, setStormStatus] = useState(null);
   const [weatherLayer, setWeatherLayer] = useState("temperature");
   const [opacity, setOpacity] = useState(0.72);
   const [tab, setTab] = useState("map");
@@ -352,7 +416,7 @@ export default function App() {
         <div className="map-toolbar">
           <div><span className="eyebrow">INTERACTIVE MAP</span><b>Исследуйте атмосферу</b></div>
           <div className="layer-switch"><button className={baseMap==="dark"?"selected":""} onClick={()=>setBaseMap("dark")}>Тёмная</button><button className={baseMap==="street"?"selected":""} onClick={()=>setBaseMap("street")}>Улицы</button><button className={baseMap==="satellite"?"selected":""} onClick={()=>setBaseMap("satellite")}>Спутник</button></div>
-          <div className="layer-switch"><button className={layer==="none"?"selected":""} onClick={()=>setLayer("none")}>Без слоя</button><button className={layer==="radar"?"selected":""} onClick={()=>setLayer("radar")}>Радар</button><button className={layer==="weather"?"selected":""} onClick={()=>setLayer("weather")}>Прогноз</button></div><select value={weatherLayer} onChange={e=>{setWeatherLayer(e.target.value);setLayer("weather");}}>{WEATHER_LAYERS.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select>
+          <div className="layer-switch"><button className={stormsVisible?"selected":""} onClick={()=>setStormsVisible(v=>!v)}>Штормы</button><button className={layer==="none"?"selected":""} onClick={()=>setLayer("none")}>Без слоя</button><button className={layer==="radar"?"selected":""} onClick={()=>setLayer("radar")}>Радар</button><button className={layer==="weather"?"selected":""} onClick={()=>setLayer("weather")}>Прогноз</button></div><select value={weatherLayer} onChange={e=>{setWeatherLayer(e.target.value);setLayer("weather");}}>{WEATHER_LAYERS.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select>
         </div>
         <div className="map-frame">
           <MapContainer center={[point.lat,point.lon]} zoom={5} zoomControl={true} worldCopyJump>
@@ -360,13 +424,14 @@ export default function App() {
             {baseMap === "street" && <TileLayer key="base-street" attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/>}
             {baseMap === "satellite" && <GeoColorLayer key="base-geocolor" opacity={1} onStatus={setSatelliteStatus}/>}
             {selectedLayer && <TileLayer key={selectedLayer} url={selectedLayer} opacity={layer === "weather" ? tileOpacity : opacity} attribution={layer === "weather" ? "Zoom Earth forecast" : "RainViewer"} eventHandlers={layer === "weather" ? tileEventHandlers : undefined} />}
-            <MapClick onPick={setPoint}/><FlyTo point={point}/>
+            <StormsLayer visible={stormsVisible} onStatus={setStormStatus}/><MapClick onPick={setPoint}/><FlyTo point={point}/>
             <Marker position={[point.lat,point.lon]} icon={pin}><Popup>{current ? fmt(current.temperature_2m,"°C") : "Загрузка погоды"}<br/>{weatherText[current?.weather_code] || "Выбранная точка"}</Popup></Marker>
           </MapContainer>
           <div className="map-hint">Нажмите на любую точку карты · координаты и погода обновятся</div>
           {layer==="weather" && <div className="tile-status">{tileInfo ? `ZOOM EARTH · ${tileInfo.model.toUpperCase()} · ${WEATHER_LAYERS.find(x=>x.id===tileInfo.layer)?.label || tileInfo.layer} · ${new Date(tileInfo.validTime).toLocaleString("ru-RU")} · тайлы: ${tileStats.loaded} · ошибки: ${tileStats.errors}${tileStats.lastError ? " · " + tileStats.lastError : ""}` : tileError || "Получение метаданных погодных тайлов…"}</div>}
           {layer==="weather" && <div className="opacity-control"><label>ПРОЗРАЧНОСТЬ ПРОГНОЗА <b>{Math.round(tileOpacity*100)}%</b></label><input type="range" min="0.1" max="1" step="0.05" value={tileOpacity} onChange={e=>setTileOpacity(Number(e.target.value))}/></div>}
           {baseMap==="satellite" && <div className="tile-status">{satelliteStatus?.error ? "GeoColor: " + satelliteStatus.error : satelliteStatus?.date ? "ZOOM EARTH GEOCOLOR · " + satelliteStatus.source + " · снимок " + satelliteStatus.date.toLocaleString("ru-RU", { timeZone: "UTC" }) + " UTC" : "Получение списка актуальных спутниковых снимков Zoom Earth…"}</div>}
+          {stormsVisible && <div className="tile-status">{stormStatus?.error ? "Zoom Earth: " + stormStatus.error : stormStatus ? `ZOOM EARTH STORMS · ${stormStatus.count} · ${(stormStatus.names || []).join(", ") || stormStatus.message || ""}` : "Загрузка штормов Zoom Earth…"}</div>}
           {layer==="radar" && <div className="opacity-control"><label>ПРОЗРАЧНОСТЬ РАДАРА <b>{Math.round(opacity*100)}%</b></label><input type="range" min="0.1" max="1" step="0.05" value={opacity} onChange={e=>setOpacity(Number(e.target.value))}/></div>}
           <div className="map-attribution">ZOOM EARTH GEOCOLOR · WEATHER TILES</div>
         </div>

@@ -43,7 +43,7 @@ app.get("/api/storms", async (_req, res) => {
     if (!zoomEarthStormsCache.data || Date.now() >= zoomEarthStormsCache.expiresAt) {
       const date = new Date();
       date.setUTCMinutes(0, 0, 0);
-      const dateParam = encodeURIComponent(date.toISOString().replace(".000", ""));
+      const dateParam = encodeURIComponent(date.toISOString().slice(0, 16) + "Z");
       const upstream = await fetch("https://zoom.earth/data/storms/?date=" + dateParam + "&to=12", {
         headers: {
           "Accept": "application/json, text/plain, */*",

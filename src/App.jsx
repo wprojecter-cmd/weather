@@ -260,6 +260,10 @@ export default function App() {
   const [stormStatus, setStormStatus] = useState(null);
   const [weatherLayer, setWeatherLayer] = useState("temperature");
   const [opacity, setOpacity] = useState(0.72);
+  const [radarManifest, setRadarManifest] = useState(null);
+  const [radarError, setRadarError] = useState("");
+  const [radarIndex, setRadarIndex] = useState(-1);
+  const [radarPlaying, setRadarPlaying] = useState(false);
   const [tab, setTab] = useState("map");
   const [diagPayload, setDiagPayload] = useState('{"latitude":55.7539,"longitude":37.6208,"timeZone":true}');
   const [diagResult, setDiagResult] = useState(null);
@@ -294,6 +298,55 @@ export default function App() {
     finally { setBusy(false); }
   }, []);
   useEffect(() => { loadWeather(point); }, [point, loadWeather]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const refreshRadar = async () => {
+      try {
+        const response = await fetch("/api/radar/times", { cache: "no-store" });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Zoom Earth radar metadata HTTP " + response.status);
+        if (!data?.reflectivity || typeof data.reflectivity !== "object") throw new Error("В манифесте Zoom Earth нет кадров reflectivity");
+        if (!cancelled) {
+          setRadarManifest(data);
+          setRadarError("");
+        }
+      } catch (error) {
+        if (!cancelled) setRadarError(error.message);
+      }
+    };
+    refreshRadar();
+    const timer = setInterval(refreshRadar, 60000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, []);
+
+  const radarFrames = useMemo(() => {
+    const entries = Object.entries(radarManifest?.reflectivity || {})
+      .map(([timestamp, hash]) => ({ timestamp: Number(timestamp), hash: String(hash) }))
+      .filter(frame => Number.isFinite(frame.timestamp) && /^[a-f0-9]{8}$/i.test(frame.hash))
+      .sort((a, b) => a.timestamp - b.timestamp);
+    return entries;
+  }, [radarManifest]);
+
+  useEffect(() => {
+    if (!radarFrames.length) { setRadarIndex(-1); return; }
+    setRadarIndex(current => current < 0 ? radarFrames.length - 1 : Math.min(current, radarFrames.length - 1));
+  }, [radarFrames.length]);
+
+  useEffect(() => {
+    if (!radarPlaying || layer !== "radar" || radarFrames.length < 2) return;
+    const timer = setInterval(() => {
+      setRadarIndex(current => current >= radarFrames.length - 1 ? 0 : current + 1);
+    }, 500);
+    return () => clearInterval(timer);
+  }, [radarPlaying, layer, radarFrames.length]);
+
+  const radarFrame = radarIndex >= 0 ? radarFrames[radarIndex] : null;
+  const radarFrameDate = radarFrame ? new Date(radarFrame.timestamp * 1000) : null;
+  const radarTileUrl = radarFrame && radarFrameDate
+    ? `/api/radar/reflectivity/${radarFrameDate.toISOString().slice(0,10)}/${radarFrameDate.toISOString().slice(11,16).replace(":","")}/${radarFrame.hash}/{z}/{x}/{y}.webp`
+    : null;
+
 
   useEffect(() => {
     let cancelled = false;
@@ -374,7 +427,6 @@ export default function App() {
     tileerror: event => setTileStats(current => ({ ...current, errors: current.errors + 1, lastError: event?.tile?.src || "Не удалось загрузить тайл с tiles.zoom.earth" }))
   }), []);
   const selectedLayer = useMemo(() => {
-    if (layer === "radar") return "https://tilecache.rainviewer.com/v2/radar/nowcast/0/256/{z}/{x}/{y}/2/1_1.png";
     if (layer === "weather" && tileInfo?.urlTemplate) return tileInfo.urlTemplate;
     return null;
   }, [layer, tileInfo]);
@@ -423,7 +475,8 @@ export default function App() {
             {baseMap === "dark" && <TileLayer key="base-dark" attribution='&copy; <a href="https://carto.com/">CARTO</a>' url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"/>}
             {baseMap === "street" && <TileLayer key="base-street" attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/>}
             {baseMap === "satellite" && <GeoColorLayer key="base-geocolor" opacity={1} onStatus={setSatelliteStatus}/>}
-            {selectedLayer && <TileLayer key={selectedLayer} url={selectedLayer} opacity={layer === "weather" ? tileOpacity : opacity} attribution={layer === "weather" ? "Zoom Earth forecast" : "RainViewer"} eventHandlers={layer === "weather" ? tileEventHandlers : undefined} />}
+            {layer === "radar" && radarTileUrl && <TileLayer key={radarTileUrl} url={radarTileUrl} opacity={opacity} attribution="Zoom Earth radar" maxNativeZoom={8} maxZoom={18} />}
+            {selectedLayer && <TileLayer key={selectedLayer} url={selectedLayer} opacity={tileOpacity} attribution="Zoom Earth forecast" eventHandlers={tileEventHandlers} />}
             <StormsLayer visible={stormsVisible} onStatus={setStormStatus}/><MapClick onPick={setPoint}/><FlyTo point={point}/>
             <Marker position={[point.lat,point.lon]} icon={pin}><Popup>{current ? fmt(current.temperature_2m,"°C") : "Загрузка погоды"}<br/>{weatherText[current?.weather_code] || "Выбранная точка"}</Popup></Marker>
           </MapContainer>
@@ -432,8 +485,18 @@ export default function App() {
           {layer==="weather" && <div className="opacity-control"><label>ПРОЗРАЧНОСТЬ ПРОГНОЗА <b>{Math.round(tileOpacity*100)}%</b></label><input type="range" min="0.1" max="1" step="0.05" value={tileOpacity} onChange={e=>setTileOpacity(Number(e.target.value))}/></div>}
           {baseMap==="satellite" && <div className="tile-status">{satelliteStatus?.error ? "GeoColor: " + satelliteStatus.error : satelliteStatus?.date ? "ZOOM EARTH GEOCOLOR · " + satelliteStatus.source + " · снимок " + satelliteStatus.date.toLocaleString("ru-RU", { timeZone: "UTC" }) + " UTC" : "Получение списка актуальных спутниковых снимков Zoom Earth…"}</div>}
           {stormsVisible && <div className="tile-status">{stormStatus?.error ? "Zoom Earth: " + stormStatus.error : stormStatus ? `ZOOM EARTH STORMS · ${stormStatus.count} · ${(stormStatus.names || []).join(", ") || stormStatus.message || ""}` : "Загрузка штормов Zoom Earth…"}</div>}
-          {layer==="radar" && <div className="opacity-control"><label>ПРОЗРАЧНОСТЬ РАДАРА <b>{Math.round(opacity*100)}%</b></label><input type="range" min="0.1" max="1" step="0.05" value={opacity} onChange={e=>setOpacity(Number(e.target.value))}/></div>}
-          <div className="map-attribution">ZOOM EARTH GEOCOLOR · WEATHER TILES</div>
+          {layer==="radar" && <div className="radar-controls">
+            <div className="radar-play-row">
+              <button onClick={()=>setRadarPlaying(value=>!value)} disabled={!radarFrames.length}>{radarPlaying ? "Ⅱ Пауза" : "▶ Воспроизвести"}</button>
+              <button onClick={()=>setRadarIndex(0)} disabled={!radarFrames.length}>К началу</button>
+              <button onClick={()=>setRadarIndex(Math.max(0,radarFrames.length-1))} disabled={!radarFrames.length}>Последний кадр</button>
+            </div>
+            <input aria-label="Время радара" className="radar-range" type="range" min="0" max={Math.max(0,radarFrames.length-1)} step="1" value={Math.max(0,radarIndex)} disabled={!radarFrames.length} onChange={e=>{setRadarPlaying(false);setRadarIndex(Number(e.target.value));}}/>
+            <div className="radar-meta"><span>{radarFrameDate ? radarFrameDate.toLocaleString("ru-RU",{timeZone:"UTC"})+" UTC" : (radarError || "Загрузка кадров Zoom Earth…")}</span><span>{radarFrames.length ? (radarIndex+1)+" / "+radarFrames.length+" кадров" : "Нет кадров"}</span></div>
+            <label className="radar-opacity">ПРОЗРАЧНОСТЬ <b>{Math.round(opacity*100)}%</b></label>
+            <input type="range" min="0.1" max="1" step="0.05" value={opacity} onChange={e=>setOpacity(Number(e.target.value))}/>
+          </div>
+          <div className="map-attribution">ZOOM EARTH GEOCOLOR · RADAR · WEATHER TILES</div>
         </div>
         <div className="hourly-strip"><div className="section-heading"><span>ПОЧАСОВОЙ ПРОГНОЗ</span><span>ЛОКАЛЬНОЕ ВРЕМЯ</span></div><div className="hours">{Array.isArray(hourly?.hours) ? hourly.hours.slice(0,12).map((row,i)=><div className="hour" key={row.date || i}><small>{row.date ? new Date(row.date).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"}) : `+${i} ч`}</small><b>{fmt(row.temperature,"°")}</b><span>☁ {fmt(row.cloud,"%")}</span></div>) : <p className="muted">Загрузка почасового прогноза…</p>}</div></div>
         <div className="hourly-strip request-log">
@@ -442,7 +505,7 @@ export default function App() {
         </div>
       </section>
     </section> : <Diagnostics payload={diagPayload} setPayload={setDiagPayload} result={diagResult} error={diagError} busy={diagBusy} run={runDiagnostic} verify={()=>{}} verification={null} verifyBusy={false}/>}
-    <footer><span>WEATHER ATLAS <b>•</b> GLOBAL WEATHER INTELLIGENCE</span><span>Данные: Zoom Earth · Спутник: Zoom Earth GeoColor · Карта: CARTO / OpenStreetMap · Радар: RainViewer</span></footer>
+    <footer><span>WEATHER ATLAS <b>•</b> GLOBAL WEATHER INTELLIGENCE</span><span>Данные: Zoom Earth · Спутник: Zoom Earth GeoColor · Карта: CARTO / OpenStreetMap · Радар: Zoom Earth</span></footer>
   </main>;
 }
 

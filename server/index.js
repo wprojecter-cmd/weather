@@ -36,6 +36,38 @@ async function fetchJson(url) {
   return response.json();
 }
 
+
+let zoomEarthStormsCache = { data: null, expiresAt: 0 };
+app.get("/api/storms", async (_req, res) => {
+  try {
+    if (!zoomEarthStormsCache.data || Date.now() >= zoomEarthStormsCache.expiresAt) {
+      const date = new Date();
+      date.setUTCMinutes(0, 0, 0);
+      const dateParam = encodeURIComponent(date.toISOString().replace(".000", ""));
+      const upstream = await fetch("https://zoom.earth/data/storms/?date=" + dateParam + "&to=12", {
+        headers: {
+          "Accept": "application/json, text/plain, */*",
+          "Origin": "https://zoom.earth",
+          "Referer": "https://zoom.earth/",
+          "User-Agent": "Mozilla/5.0 (compatible; WeatherAtlas/1.1)"
+        },
+        signal: AbortSignal.timeout(15000)
+      });
+      if (!upstream.ok) {
+        const detail = (await upstream.text()).slice(0, 300);
+        throw new Error("Zoom Earth storms HTTP " + upstream.status + ": " + detail);
+      }
+      const data = await upstream.json();
+      if (!data || (typeof data !== "object")) throw new Error("Zoom Earth returned invalid storms data");
+      zoomEarthStormsCache = { data, expiresAt: Date.now() + 300000 };
+    }
+    res.set("Cache-Control", "public, max-age=120");
+    res.json(zoomEarthStormsCache.data);
+  } catch (error) {
+    res.status(502).json({ error: "Не удалось загрузить штормы Zoom Earth: " + error.message });
+  }
+});
+
 app.get("/api/health", (_req, res) => res.json({ ok: true, service: "weather-atlas-api" }));
 
 app.get("/api/weather/logs", (req, res) => {

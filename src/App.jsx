@@ -495,7 +495,7 @@ export default function App() {
             <div className="radar-meta"><span>{radarFrameDate ? radarFrameDate.toLocaleString("ru-RU",{timeZone:"UTC"})+" UTC" : (radarError || "Загрузка кадров Zoom Earth…")}</span><span>{radarFrames.length ? (radarIndex+1)+" / "+radarFrames.length+" кадров" : "Нет кадров"}</span></div>
             <label className="radar-opacity">ПРОЗРАЧНОСТЬ <b>{Math.round(opacity*100)}%</b></label>
             <input type="range" min="0.1" max="1" step="0.05" value={opacity} onChange={e=>setOpacity(Number(e.target.value))}/>
-          </div>
+          </div>}
           <div className="map-attribution">ZOOM EARTH GEOCOLOR · RADAR · WEATHER TILES</div>
         </div>
         <div className="hourly-strip"><div className="section-heading"><span>ПОЧАСОВОЙ ПРОГНОЗ</span><span>ЛОКАЛЬНОЕ ВРЕМЯ</span></div><div className="hours">{Array.isArray(hourly?.hours) ? hourly.hours.slice(0,12).map((row,i)=><div className="hour" key={row.date || i}><small>{row.date ? new Date(row.date).toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"}) : `+${i} ч`}</small><b>{fmt(row.temperature,"°")}</b><span>☁ {fmt(row.cloud,"%")}</span></div>) : <p className="muted">Загрузка почасового прогноза…</p>}</div></div>

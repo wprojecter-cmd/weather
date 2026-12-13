@@ -68,6 +68,81 @@ app.get("/api/storms", async (_req, res) => {
   }
 });
 
+
+let zoomEarthRadarCache = { data: null, expiresAt: 0 };
+async function getZoomEarthRadarManifest() {
+  if (zoomEarthRadarCache.data && Date.now() < zoomEarthRadarCache.expiresAt) return zoomEarthRadarCache.data;
+  const upstream = await fetch("https://tiles.zoom.earth/times/radar.json", {
+    headers: {
+      "Accept": "application/json",
+      "Origin": "https://zoom.earth",
+      "Referer": "https://zoom.earth/",
+      "User-Agent": "Mozilla/5.0 (compatible; WeatherAtlas/1.1)"
+    },
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!upstream.ok) throw new Error("Zoom Earth radar metadata HTTP " + upstream.status);
+  const data = await upstream.json();
+  if (!data || typeof data !== "object" || !data.reflectivity || typeof data.reflectivity !== "object") {
+    throw new Error("Zoom Earth returned invalid radar metadata");
+  }
+  zoomEarthRadarCache = { data, expiresAt: Date.now() + 60000 };
+  return data;
+}
+
+app.get("/api/radar/times", async (_req, res) => {
+  try {
+    const data = await getZoomEarthRadarManifest();
+    res.set("Cache-Control", "public, max-age=60");
+    res.json(data);
+  } catch (error) {
+    res.status(502).json({ error: "Не удалось получить манифест радара Zoom Earth: " + error.message });
+  }
+});
+
+app.get("/api/radar/reflectivity/:date/:time/:hash/:z/:x/:y.webp", async (req, res) => {
+  try {
+    const { date, time, hash } = req.params;
+    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date) || !/^\\d{4}$/.test(time) || !/^[a-f0-9]{8}$/i.test(hash)) {
+      return res.status(400).json({ error: "Invalid Zoom Earth radar frame" });
+    }
+    const z = numberParam(req.params.z, 0, 8, "zoom");
+    const max = 2 ** z - 1;
+    const x = numberParam(req.params.x, 0, max, "tile x");
+    const y = numberParam(req.params.y, 0, max, "tile y");
+    const upstreamUrl = `https://tiles.zoom.earth/radar/reflectivity/${date}/${time}/${hash}/${z}/${x}/${y}.webp`;
+    const upstream = await fetch(upstreamUrl, {
+      headers: {
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        "Origin": "https://zoom.earth",
+        "Referer": "https://zoom.earth/",
+        "User-Agent": "Mozilla/5.0 (compatible; WeatherAtlas/1.1)"
+      },
+      signal: AbortSignal.timeout(15000),
+      redirect: "follow"
+    });
+    if (!upstream.ok) {
+      const detail = (await upstream.text()).slice(0, 200);
+      return res.status(upstream.status).json({ error: "Zoom Earth radar tile HTTP " + upstream.status, detail });
+    }
+    const contentType = (upstream.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (!["image/webp", "image/png"].includes(contentType)) {
+      return res.status(502).json({ error: "Zoom Earth returned unsupported radar tile type", contentType });
+    }
+    const bytes = Buffer.from(await upstream.arrayBuffer());
+    if (!bytes.length) return res.status(502).json({ error: "Zoom Earth returned an empty radar tile" });
+    res.set({
+      "Content-Type": contentType,
+      "Content-Length": String(bytes.length),
+      "Cache-Control": "public, max-age=86400, immutable",
+      "X-Content-Type-Options": "nosniff"
+    });
+    res.send(bytes);
+  } catch (error) {
+    res.status(502).json({ error: "Zoom Earth radar proxy failed: " + error.message });
+  }
+});
+
 app.get("/api/health", (_req, res) => res.json({ ok: true, service: "weather-atlas-api" }));
 
 app.get("/api/weather/logs", (req, res) => {

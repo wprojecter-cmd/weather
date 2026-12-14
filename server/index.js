@@ -113,7 +113,7 @@ app.get("/api/radar/bluemarble/:z/:x/:y.jpg", async (req, res) => {
     });
     if (!upstream.ok) return res.status(upstream.status).json({ error: "Zoom Earth Blue Marble HTTP " + upstream.status });
     const type = (upstream.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-    if (type !== "image/jpeg") return res.status(502).json({ error: "Unsupported Blue Marble tile type", contentType: type });
+    if (type !== "image/jpeg" && type !== "image/png") return res.status(502).json({ error: "Unsupported Blue Marble tile type", contentType: type });
     const bytes = Buffer.from(await upstream.arrayBuffer());
     res.set({ "Content-Type": type, "Cache-Control": "public, max-age=2592000, immutable", "X-Content-Type-Options": "nosniff" });
     res.send(bytes);

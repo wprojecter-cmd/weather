@@ -100,6 +100,47 @@ app.get("/api/radar/times", async (_req, res) => {
   }
 });
 
+// Zoom Earth radar companion layers: static Blue Marble base and radar coverage.
+app.get("/api/radar/bluemarble/:z/:x/:y.jpg", async (req, res) => {
+  try {
+    const z = numberParam(req.params.z, 0, 8, "zoom");
+    const max = 2 ** z - 1;
+    const x = numberParam(req.params.x, 0, max, "tile x");
+    const y = numberParam(req.params.y, 0, max, "tile y");
+    const upstream = await fetch(`https://tiles.zoom.earth/static/bluemarble/dec/${z}/${x}/${y}.jpg`, {
+      headers: { "Accept": "image/jpeg,image/*,*/*;q=0.8", "Origin": "https://zoom.earth", "Referer": "https://zoom.earth/", "User-Agent": "Mozilla/5.0 (compatible; WeatherAtlas/1.1)" },
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!upstream.ok) return res.status(upstream.status).json({ error: "Zoom Earth Blue Marble HTTP " + upstream.status });
+    const type = (upstream.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (type !== "image/jpeg") return res.status(502).json({ error: "Unsupported Blue Marble tile type", contentType: type });
+    const bytes = Buffer.from(await upstream.arrayBuffer());
+    res.set({ "Content-Type": type, "Cache-Control": "public, max-age=2592000, immutable", "X-Content-Type-Options": "nosniff" });
+    res.send(bytes);
+  } catch (error) { res.status(502).json({ error: "Blue Marble proxy failed: " + error.message }); }
+});
+
+app.get("/api/radar/coverage/:hash/:z/:x/:y.webp", async (req, res) => {
+  try {
+    const { hash } = req.params;
+    if (!/^[a-f0-9]{8}$/i.test(hash)) return res.status(400).json({ error: "Invalid Zoom Earth coverage hash" });
+    const z = numberParam(req.params.z, 0, 8, "zoom");
+    const max = 2 ** z - 1;
+    const x = numberParam(req.params.x, 0, max, "tile x");
+    const y = numberParam(req.params.y, 0, max, "tile y");
+    const upstream = await fetch(`https://tiles.zoom.earth/radar/coverage/${hash}/${z}/${x}/${y}.webp`, {
+      headers: { "Accept": "image/webp,image/*,*/*;q=0.8", "Origin": "https://zoom.earth", "Referer": "https://zoom.earth/", "User-Agent": "Mozilla/5.0 (compatible; WeatherAtlas/1.1)" },
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!upstream.ok) return res.status(upstream.status).json({ error: "Zoom Earth coverage HTTP " + upstream.status });
+    const type = (upstream.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (!["image/webp", "image/png"].includes(type)) return res.status(502).json({ error: "Unsupported coverage tile type", contentType: type });
+    const bytes = Buffer.from(await upstream.arrayBuffer());
+    res.set({ "Content-Type": type, "Cache-Control": "public, max-age=2592000, immutable", "X-Content-Type-Options": "nosniff" });
+    res.send(bytes);
+  } catch (error) { res.status(502).json({ error: "Coverage proxy failed: " + error.message }); }
+});
+
 app.get("/api/radar/reflectivity/:date/:time/:hash/:z/:x/:y.webp", async (req, res) => {
   try {
     const { date, time, hash } = req.params;

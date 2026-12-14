@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { MapContainer, TileLayer, Marker, Popup, useMapEvents, useMap } from "react-leaflet";
+import { MapContainer, TileLayer, Marker, Popup, Pane, useMapEvents, useMap } from "react-leaflet";
 import L from "leaflet";
 
 const pin = new L.Icon({
@@ -482,11 +482,19 @@ export default function App() {
         </div>
         <div className="map-frame">
           <MapContainer center={[point.lat,point.lon]} zoom={5} zoomControl={true} worldCopyJump>
-            {layer === "radar" && <TileLayer key="base-zoom-earth-bluemarble" url="/api/radar/bluemarble/{z}/{x}/{y}.jpg" maxNativeZoom={8} maxZoom={18} attribution="Zoom Earth Blue Marble"/>}\n            {layer !== "radar" && baseMap === "dark" && <TileLayer key="base-dark" attribution='&copy; <a href="https://carto.com/">CARTO</a>' url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"/>}
+            {layer === "radar" && <Pane name="radarBasePane" style={{ zIndex: 200 }}>
+              <TileLayer key="base-zoom-earth-bluemarble" url="/api/radar/bluemarble/{z}/{x}/{y}.jpg" maxNativeZoom={8} maxZoom={18} opacity={1} attribution="Zoom Earth Blue Marble"/>
+            </Pane>}
+            {layer !== "radar" && baseMap === "dark" && <TileLayer key="base-dark" attribution='&copy; <a href="https://carto.com/">CARTO</a>' url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"/>}
             {layer !== "radar" && baseMap === "street" && <TileLayer key="base-street" attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/>}
             {layer !== "radar" && baseMap === "satellite" && <GeoColorLayer key="base-geocolor" opacity={1} onStatus={setSatelliteStatus}/>}
-            {layer === "radar" && radarCoverageUrl && <TileLayer key={radarCoverageUrl} url={radarCoverageUrl} opacity={0.72} attribution="Zoom Earth radar coverage" maxNativeZoom={8} maxZoom={18} />}\n            {layer === "radar" && radarTileUrl && <TileLayer key={radarTileUrl} url={radarTileUrl} opacity={opacity} attribution="Zoom Earth radar" maxNativeZoom={8} maxZoom={18} />}
-            {selectedLayer && <TileLayer key={selectedLayer} url={selectedLayer} opacity={tileOpacity} attribution="Zoom Earth forecast" eventHandlers={tileEventHandlers} />}
+            {layer === "radar" && radarTileUrl && <Pane name="radarReflectivityPane" style={{ zIndex: 410 }}>
+              <TileLayer key={radarTileUrl} url={radarTileUrl} opacity={opacity} attribution="Zoom Earth radar reflectivity" maxNativeZoom={8} maxZoom={18}/>
+            </Pane>}
+            {layer === "radar" && radarCoverageUrl && <Pane name="radarCoveragePane" style={{ zIndex: 420 }}>
+              <TileLayer key={radarCoverageUrl} url={radarCoverageUrl} opacity={0.35} attribution="Zoom Earth radar coverage" maxNativeZoom={8} maxZoom={18}/>
+            </Pane>}
+            {layer === "weather" && selectedLayer && <TileLayer key={selectedLayer} url={selectedLayer} opacity={tileOpacity} attribution="Zoom Earth forecast" eventHandlers={tileEventHandlers} />}
             <StormsLayer visible={stormsVisible} onStatus={setStormStatus}/><MapClick onPick={setPoint}/><FlyTo point={point}/>
             <Marker position={[point.lat,point.lon]} icon={pin}><Popup>{current ? fmt(current.temperature_2m,"°C") : "Загрузка погоды"}<br/>{weatherText[current?.weather_code] || "Выбранная точка"}</Popup></Marker>
           </MapContainer>

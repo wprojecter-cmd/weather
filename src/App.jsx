@@ -347,6 +347,16 @@ export default function App() {
     ? `/api/radar/reflectivity/${radarFrameDate.toISOString().slice(0,10)}/${radarFrameDate.toISOString().slice(11,16).replace(":","")}/${radarFrame.hash}/{z}/{x}/{y}.webp`
     : null;
 
+  const radarCoverageHash = useMemo(() => {
+    const entries = Object.entries(radarManifest?.coverage || {}).filter(([timestamp, hash]) =>
+      Number.isFinite(Number(timestamp)) && /^[a-f0-9]{8}$/i.test(String(hash))
+    ).sort((a, b) => Number(b[0]) - Number(a[0]));
+    return entries[0]?.[1] || null;
+  }, [radarManifest]);
+  const radarCoverageUrl = radarCoverageHash
+    ? `/api/radar/coverage/${radarCoverageHash}/{z}/{x}/{y}.webp`
+    : null;
+
 
   useEffect(() => {
     let cancelled = false;
@@ -472,10 +482,10 @@ export default function App() {
         </div>
         <div className="map-frame">
           <MapContainer center={[point.lat,point.lon]} zoom={5} zoomControl={true} worldCopyJump>
-            {baseMap === "dark" && <TileLayer key="base-dark" attribution='&copy; <a href="https://carto.com/">CARTO</a>' url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"/>}
-            {baseMap === "street" && <TileLayer key="base-street" attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/>}
-            {baseMap === "satellite" && <GeoColorLayer key="base-geocolor" opacity={1} onStatus={setSatelliteStatus}/>}
-            {layer === "radar" && radarTileUrl && <TileLayer key={radarTileUrl} url={radarTileUrl} opacity={opacity} attribution="Zoom Earth radar" maxNativeZoom={8} maxZoom={18} />}
+            {layer === "radar" && <TileLayer key="base-zoom-earth-bluemarble" url="/api/radar/bluemarble/{z}/{x}/{y}.jpg" maxNativeZoom={8} maxZoom={18} attribution="Zoom Earth Blue Marble"/>}\n            {layer !== "radar" && baseMap === "dark" && <TileLayer key="base-dark" attribution='&copy; <a href="https://carto.com/">CARTO</a>' url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"/>}
+            {layer !== "radar" && baseMap === "street" && <TileLayer key="base-street" attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/>}
+            {layer !== "radar" && baseMap === "satellite" && <GeoColorLayer key="base-geocolor" opacity={1} onStatus={setSatelliteStatus}/>}
+            {layer === "radar" && radarCoverageUrl && <TileLayer key={radarCoverageUrl} url={radarCoverageUrl} opacity={0.72} attribution="Zoom Earth radar coverage" maxNativeZoom={8} maxZoom={18} />}\n            {layer === "radar" && radarTileUrl && <TileLayer key={radarTileUrl} url={radarTileUrl} opacity={opacity} attribution="Zoom Earth radar" maxNativeZoom={8} maxZoom={18} />}
             {selectedLayer && <TileLayer key={selectedLayer} url={selectedLayer} opacity={tileOpacity} attribution="Zoom Earth forecast" eventHandlers={tileEventHandlers} />}
             <StormsLayer visible={stormsVisible} onStatus={setStormStatus}/><MapClick onPick={setPoint}/><FlyTo point={point}/>
             <Marker position={[point.lat,point.lon]} icon={pin}><Popup>{current ? fmt(current.temperature_2m,"°C") : "Загрузка погоды"}<br/>{weatherText[current?.weather_code] || "Выбранная точка"}</Popup></Marker>
